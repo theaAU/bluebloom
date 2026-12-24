@@ -48,7 +48,8 @@ final class AppModel {
     private(set) var takeover = SourceTakeover()
     // Bluetooth controller chip, such as "Apple N1" or "BCM_4387", for diagnostics; read once in the background
     private(set) var bluetoothChipset = "unknown"
-    // When captured audio was last thrown away because the Bluetooth link could not carry it: a dropout (see fixedRateDropouts)
+    // When captured audio was last thrown away because the Bluetooth link could not carry it, once the stream had settled
+    // after START: a dropout (see fixedRateDropouts)
     private(set) var lastDropout: Date?
     private(set) var sourceRate: Double = 0
     // Current sample rate and sample format of the virtual device: apps hand their audio to Blue Bloom in this format; when following the source and Apple Music isn't playing, the stream follows this sample rate
