@@ -48,6 +48,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) CodecFallbackReason fallbackReason;
 @property (nonatomic, readonly) double recentKbps;
 @property (nonatomic, readonly) double droppedSeconds;
+@property (nonatomic, readonly) BOOL streamSettled;
 @property (nonatomic, readonly) MediaStreamerBlockStats writeBlockStats;
 @property (nonatomic, readonly) BOOL shortPacketsActive;
 @property (nonatomic, readonly) uint16_t effectiveMTU;

@@ -522,12 +522,13 @@ final class AppModel {
         liveKbps = isStreaming ? controller?.recentKbps ?? 0 : 0
         // Audio thrown away since the last tick is a dropout (the count starts again with a new session)
         let dropped = controller?.droppedSeconds ?? 0
+        let settled = controller?.streamSettled ?? false
         if isStreaming, dropped > droppedSeconds + 0.02 {
             let delta = dropped - droppedSeconds
             let now = Date()
             let codecName = activeCodec?.displayName ?? configuration?.codec.rawValue ?? "?"
             let wifi = lastWiFiSummary.isEmpty ? A2DPWiFiSummary() : lastWiFiSummary
-            if !fixedRateDropouts, let codec = activeCodec, isFixedWithAdaptiveAvailable(codec) {
+            if settled, !fixedRateDropouts, let codec = activeCodec, isFixedWithAdaptiveAvailable(codec) {
                 BBLogMessage(String(format: "Dropout at a fixed %@ bitrate (%.2f s thrown away, %.0f kbps, Wi-Fi: %@, total %.2f s): the menu suggests Adaptive",
                                     codec.displayName, delta, liveKbps, wifi, dropped))
                 lastDropoutLog = now
@@ -536,10 +537,10 @@ final class AppModel {
                                     delta, codecName, liveKbps, wifi, dropped))
                 lastDropoutLog = now
             }
-            lastDropout = now
+            if settled { lastDropout = now }
         }
         droppedSeconds = dropped
-        updateCoexistenceStutter()
+        updateCoexistenceStutter(settled: settled)
         bitrateHistory.append(liveKbps)
         if bitrateHistory.count > Self.historyLength { bitrateHistory.removeFirst(bitrateHistory.count - Self.historyLength) }
         refreshSessionInfo()
@@ -569,7 +570,7 @@ final class AppModel {
     // Every second: the stream stuttered recently while a Bluetooth LE pointer shared the radio, either captured audio thrown
     // away (a dropout) or the media channel refusing data for 100 ms or more several times. A smooth stream with the same mouse
     // and keyboard shows no notice: they only matter when the link actually suffers
-    private func updateCoexistenceStutter() {
+    private func updateCoexistenceStutter(settled: Bool) {
         let stats = controller?.writeBlockStats ?? MediaStreamerBlockStats(blocksOver50ms: 0, blocksOver100ms: 0, blocksOver200ms: 0, maxBlockMs: 0,
                                                                             blockedWrites: 0, partialWrites: 0, sendBufferBytes: -1, sendLowWaterBytes: -1)
         // A new stream (a new MediaStreamer) counts from 0 again: told by its blocked writes, which only grow over a streamer's
@@ -578,7 +579,7 @@ final class AppModel {
         let previous = stats.blockedWrites < writeBlockStats.blockedWrites ? 0 : writeBlockStats.blocksOver100ms
         let added = stats.blocksOver100ms > previous ? stats.blocksOver100ms - previous : 0
         let now = Date()
-        if isStreaming, added > 0 {
+        if isStreaming, settled, added > 0 {
             recentLongBlocks += Array(repeating: now, count: Int(min(added, UInt64(Self.coexistenceBlocks))))
         }
         recentLongBlocks.removeAll { now.timeIntervalSince($0) > Self.coexistenceWindow }

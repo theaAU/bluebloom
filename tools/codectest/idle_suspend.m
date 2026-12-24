@@ -77,6 +77,7 @@ static void TestResume(void) {
 @interface A2DPSource (IdleTest)
 - (void)idleTick;
 - (void)keepAwakeAt:(uint64_t)now;
+- (void)beginStreaming;
 @end
 
 @interface OfflineSession : A2DPSource
@@ -638,6 +639,41 @@ static void TestButtons(void) {
     }
 }
 
+@interface StillStreamer : NSObject
+@end
+
+@implementation StillStreamer
+- (void)start {}
+- (void)pause {}
+@end
+
+static void TestSettledStream(void) {
+    printf("stutter counts once the stream has settled after START\n");
+    const double afterStart[] = { 0.49, 0.72, 1.35, 1.45, 2.29 }, steady[] = { 2.57, 9.42, 20.32 };
+    for (int remote = 0; remote < 2; remote++) {
+        OfflineSession *session = SuspendedSession(remote, 1200);
+        [session setValue:[StillStreamer new] forKey:@"streamer"];
+        Check(!session.streamSettled, @"not while suspended");
+        Fetch(session, YES);
+        for (int start = 0; start < 2; start++) {
+            [session beginStreaming];
+            BOOL early = session.streamSettled, late = YES;
+            for (size_t i = 0; i < sizeof afterStart / sizeof afterStart[0]; i++) {
+                [session setValue:@(mach_absolute_time() - BBSecondsToTicks(afterStart[i])) forKey:@"streamingSinceTicks"];
+                early = early || session.streamSettled;
+            }
+            for (size_t i = 0; i < sizeof steady / sizeof steady[0]; i++) {
+                [session setValue:@(mach_absolute_time() - BBSecondsToTicks(steady[i])) forKey:@"streamingSinceTicks"];
+                late = late && session.streamSettled;
+            }
+            Check(!early && late, @"START %d, suspended by %@: the logged wake-ups up to 2.29 s don't count, the logged stutter from 2.57 s does",
+                  start + 1, remote ? @"the headphones" : @"silence");
+            [session setValue:@(kMediaReady) forKey:@"state"];
+            [session setValue:@YES forKey:@"idleSuspended"];
+        }
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         TestSuspendAfterChoice();
@@ -655,6 +691,7 @@ int main(void) {
         TestHeadsetRequests();
         TestPlaybackStatus();
         TestButtons();
+        TestSettledStream();
         printf("%s: %d failure%s\n", gFailures ? "FAILED" : "ALL PASSED", gFailures, gFailures == 1 ? "" : "s");
     }
     return gFailures ? 1 : 0;

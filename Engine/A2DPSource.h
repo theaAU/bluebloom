@@ -140,6 +140,7 @@ A2DPIdleStep A2DPIdleStepFor(BOOL streaming, BOOL resumable, double quietSeconds
 // Captured audio thrown away because the link could not carry it in time, in seconds, counted since the capture started (it
 // starts again with a new session); what is heard as dropouts. 0 without live capture
 @property (nonatomic, readonly) double droppedSeconds;
+@property (nonatomic, readonly) BOOL streamSettled;
 // Write blocking statistics of the current stream (MediaStreamer blockStats; they start again when the stream is rebuilt).
 // All zero, with send buffer sizes -1, when there is no stream
 @property (nonatomic, readonly) MediaStreamerBlockStats writeBlockStats;

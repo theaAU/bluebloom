@@ -118,6 +118,7 @@ const double A2DPDefaultIdleSuspendSeconds = 4;
 static const double kKeepAwakeIntervalSeconds = 20;
 static const double kKeepAwakeLimitSeconds = 15 * 60;
 static const double kHeadphonesSleepSeconds = 30;
+static const double kStreamSettleSeconds = 2.5;
 NSString *const VirtualDeviceUID = @kBBDeviceUID;
 // Maximum number of close-and-reopen attempts after the media channel is refused
 static const NSUInteger kMediaRetries = 2;
@@ -2378,6 +2379,10 @@ static int CalibratedLatency(A2DPOutputDelay profile) {
 - (double)droppedSeconds {
     SystemAudioSource *capture = _systemAudio;
     return capture && capture.sampleRate > 0 ? (double)capture.droppedFrames / capture.sampleRate : 0;
+}
+
+- (BOOL)streamSettled {
+    return _state == SourceStateStreaming && BBTicksToSeconds(mach_absolute_time() - _streamingSinceTicks) >= kStreamSettleSeconds;
 }
 
 - (MediaStreamerBlockStats)writeBlockStats {

@@ -246,6 +246,10 @@
     return _session.droppedSeconds;
 }
 
+- (BOOL)streamSettled {
+    return _session.streamSettled;
+}
+
 - (MediaStreamerBlockStats)writeBlockStats {
     if (_session) return _session.writeBlockStats;
     MediaStreamerBlockStats none = { .sendBufferBytes = -1, .sendLowWaterBytes = -1 };
