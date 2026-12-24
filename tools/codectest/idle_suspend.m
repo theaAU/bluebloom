@@ -539,6 +539,105 @@ static void TestKeepAwakeFailures(void) {
     BBLogSetSink(nil);
 }
 
+static NSData *Bytes(NSString *hex) {
+    NSMutableData *data = [NSMutableData data];
+    for (NSString *byte in [hex componentsSeparatedByString:@" "]) {
+        uint8_t value = (uint8_t)strtoul(byte.UTF8String, NULL, 16);
+        [data appendBytes:&value length:1];
+    }
+    return data;
+}
+
+static NSString *Exchange(Headset *headset, NSString *hex) {
+    if (hex.length) headset.socket.packetHandler(Bytes(hex));
+    NSData *answer = [Headset drain:headset.peer];
+    return BBHex(answer.bytes, answer.length);
+}
+
+static void TestHeadsetRequests(void) {
+    printf("AVRCP requests from the headset\n");
+    const struct { NSString *name, *request, *answer; } cases[] = {
+        { @"supported events, as logged", @"10 11 0E 01 48 00 00 19 58 10 00 00 01 03", @"12 11 0E 0C 48 00 00 19 58 10 00 00 04 03 02 01 02" },
+        { @"playback status subscription, as logged", @"20 11 0E 03 48 00 00 19 58 31 00 00 05 01 00 00 00 00", @"22 11 0E 0F 48 00 00 19 58 31 00 00 02 01 02" },
+        { @"company IDs", @"30 11 0E 01 48 00 00 19 58 10 00 00 01 02", @"32 11 0E 0C 48 00 00 19 58 10 00 00 05 02 01 00 19 58" },
+        { @"track subscription", @"40 11 0E 03 48 00 00 19 58 31 00 00 05 02 00 00 00 00", @"42 11 0E 0F 48 00 00 19 58 31 00 00 09 02 00 00 00 00 00 00 00 00" },
+        { @"playback status", @"50 11 0E 01 48 00 00 19 58 30 00 00 00", @"52 11 0E 0C 48 00 00 19 58 30 00 00 09 FF FF FF FF FF FF FF FF 02" },
+        { @"unknown request", @"F0 11 0E 01 48 00 00 19 58 17 00 00 02 00 6A", @"F2 11 0E 0A 48 00 00 19 58 17 00 00 01 00" },
+        { @"unknown capability", @"60 11 0E 01 48 00 00 19 58 10 00 00 01 07", @"62 11 0E 0A 48 00 00 19 58 10 00 00 01 01" },
+        { @"capability missing", @"70 11 0E 01 48 00 00 19 58 10 00 00 00", @"72 11 0E 0A 48 00 00 19 58 10 00 00 01 01" },
+        { @"unsupported event", @"80 11 0E 03 48 00 00 19 58 31 00 00 05 05 00 00 00 01", @"82 11 0E 0A 48 00 00 19 58 31 00 00 01 01" },
+        { @"event missing", @"90 11 0E 03 48 00 00 19 58 31 00 00 00", @"92 11 0E 0A 48 00 00 19 58 31 00 00 01 01" },
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        NSString *answer = Exchange([Headset new], cases[i].request);
+        Check([answer isEqualToString:cases[i].answer], @"%@: %@", cases[i].name, answer);
+
+        Headset *headset = [Headset new];
+        NSData *request = Bytes(cases[i].request);
+        BOOL early = NO;
+        for (NSUInteger at = 0; at < request.length; at++) {
+            early = early || [Headset drain:headset.peer].length > 0;
+            headset.socket.packetHandler([request subdataWithRange:NSMakeRange(at, 1)]);
+        }
+        Check(!early && [Exchange(headset, @"") isEqualToString:cases[i].answer], @"%@: arriving byte by byte, answered once complete", cases[i].name);
+    }
+}
+
+static void TestPlaybackStatus(void) {
+    printf("playback status told to the headset\n");
+    NSString *subscribe = @"20 11 0E 03 48 00 00 19 58 31 00 00 05 01 00 00 00 00";
+    NSString *subscribeAgain = @"30 11 0E 03 48 00 00 19 58 31 00 00 05 01 00 00 00 00";
+    Headset *headset = [Headset new];
+    OfflineSession *session = HeadsetSession(NO, headset);
+    [session setValue:@NO forKey:@"idleSuspended"];
+    [session setValue:@(kStreaming) forKey:@"state"];
+    Fetch(session, YES);
+    [session idleTick];
+    NSString *answer = Exchange(headset, subscribe);
+    Check([answer isEqualToString:@"22 11 0E 0F 48 00 00 19 58 31 00 00 02 01 01"], @"subscribing with sound streaming: playing (%@)", answer);
+    [session idleTick];
+    Check(Exchange(headset, @"").length == 0, @"nothing is sent while the status stays the same");
+    AgeSound(session.capture);
+    [session idleTick];
+    answer = Exchange(headset, @"");
+    Check([answer isEqualToString:@"22 11 0E 0D 48 00 00 19 58 31 00 00 02 01 02"], @"sound stops: paused, on the label of the subscription (%@)", answer);
+    Fetch(session, YES);
+    [session idleTick];
+    Check(Exchange(headset, @"").length == 0, @"a subscription is used once");
+    answer = Exchange(headset, subscribeAgain);
+    Check([answer isEqualToString:@"32 11 0E 0F 48 00 00 19 58 31 00 00 02 01 01"], @"subscribing again tells the change in between (%@)", answer);
+
+    [session setValue:@(kMediaReady) forKey:@"state"];
+    [session setValue:@YES forKey:@"remoteSuspended"];
+    SetSuspendedFor(session, 0.5);
+    [session idleTick];
+    Check(Exchange(headset, @"").length == 0, @"the headphones suspend while the Mac plays on: still playing");
+    AgeSound(session.capture);
+    [session idleTick];
+    answer = Exchange(headset, @"");
+    Check([answer isEqualToString:@"32 11 0E 0D 48 00 00 19 58 31 00 00 02 01 02"], @"the Mac stops during that suspension: paused (%@)", answer);
+
+    Headset *silent = [Headset new];
+    session = HeadsetSession(NO, silent);
+    [session idleTick];
+    answer = Exchange(silent, subscribe);
+    Check([answer isEqualToString:@"22 11 0E 0F 48 00 00 19 58 31 00 00 02 01 02"], @"suspended by silence: paused (%@)", answer);
+}
+
+static void TestButtons(void) {
+    for (int playing = 0; playing < 2; playing++) {
+        Headset *headset = [Headset new];
+        NSMutableArray<NSNumber *> *presses = [NSMutableArray array];
+        headset.avrcp.operationHandler = ^(AvrcpOperation operation) { [presses addObject:@(operation)]; };
+        headset.avrcp.playing = playing;
+        for (NSString *button in @[@"44 00", @"C4 00", @"46 00", @"C6 00"]) {
+            headset.socket.packetHandler(Bytes([@"10 11 0E 00 48 7C " stringByAppendingString:button]));
+        }
+        Check([presses isEqualToArray:@[@(AvrcpOperationPlay), @(AvrcpOperationPause)]],
+              @"play stays play and pause stays pause while the headset is told %s", playing ? "playing" : "paused");
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         TestSuspendAfterChoice();
@@ -553,6 +652,9 @@ int main(void) {
         TestKeepAwakeAnswers();
         TestKeepAwakeDuringCapabilityRetry();
         TestKeepAwakeFailures();
+        TestHeadsetRequests();
+        TestPlaybackStatus();
+        TestButtons();
         printf("%s: %d failure%s\n", gFailures ? "FAILED" : "ALL PASSED", gFailures, gFailures == 1 ? "" : "s");
     }
     return gFailures ? 1 : 0;

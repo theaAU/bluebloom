@@ -190,7 +190,7 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
             break;
         }
         case kOpVendorDependent:
-            if (length >= 13) [self handleVendorCommand:bytes[10] label:label params:bytes + 13 length:length - 13];
+            if (length >= 13) [self handleVendorCommand:bytes[9] label:label params:bytes + 13 length:length - 13];
             break;
         default: {
             NSMutableData *frame = [NSMutableData dataWithBytes:bytes + 3 length:length - 3];

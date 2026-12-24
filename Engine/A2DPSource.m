@@ -2584,8 +2584,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         }
     }
 
-    // Playback status reported to the headphones: streaming and sound within the last 1 s
-    _avrcp.playing = _state == SourceStateStreaming && quiet < 1;
+    // Playback status reported to the headphones: streaming, or suspended by them, and sound within the last 1 s
+    _avrcp.playing = (_state == SourceStateStreaming || _remoteSuspended) && quiet < 1;
     BOOL suspended = _state == SourceStateMediaReady && (_idleSuspended || _remoteSuspended);
     if (suspended) [_systemAudio keepRecentOnly];
     _systemAudio.lowPower = suspended;
