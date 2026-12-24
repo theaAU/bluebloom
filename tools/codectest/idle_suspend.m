@@ -695,15 +695,16 @@ static NSString *Hear(int peer, double seconds) {
     return BBHex(data.bytes, data.length);
 }
 
-static BOOL WaitUntil(BOOL (^condition)(void)) {
-    uint64_t deadline = mach_absolute_time() + BBSecondsToTicks(8);
+static BOOL WaitUntil(double limit, BOOL (^condition)(void)) {
+    if (getenv("IDLE_SUSPEND_REALTIME")) limit = 8;
+    uint64_t deadline = mach_absolute_time() + BBSecondsToTicks(limit);
     while (!condition() && mach_absolute_time() < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
     return condition();
 }
 
-static NSString *Await(int peer) {
+static NSString *Await(int peer, double limit) {
     __block NSString *heard = @"";
-    WaitUntil(^BOOL {
+    WaitUntil(limit, ^BOOL {
         if (!heard.length) heard = Hear(peer, 0);
         return heard.length > 0;
     });
@@ -760,7 +761,7 @@ static void TestPlaybackStatus(void) {
     [session beginStreaming];
     CheckTold(Hear(peer, 1.3), @"", @"the capture starts and stays silent");
     session.sounding = YES;
-    CheckTold(Await(peer), Told(1, NO, YES), @"sound arrives, playing");
+    CheckTold(Await(peer, 0.4), Told(1, NO, YES), @"sound arrives, playing");
     CheckTold(Hear(peer, 0.4), @"", @"one change per subscription");
     CheckTold(Subscribe(peer, 2), Told(2, YES, YES), @"subscribing again");
     session.sounding = NO;
@@ -770,7 +771,7 @@ static void TestPlaybackStatus(void) {
 
     [session setValue:@YES forKey:@"pendingReconfigure"];
     BOOL (^closed)(void) = ^BOOL { return session.configures == 1 && [[session valueForKey:@"state"] integerValue] < kMediaReady; };
-    Check(WaitUntil(closed), @"the stream is closed to reconfigure");
+    Check(WaitUntil(1, closed), @"the stream is closed to reconfigure");
     NSString *between = Hear(peer, 0.6);
     [session beginStreaming];
     CheckTold([between stringByAppendingString:Hear(peer, 0.6)], @"", @"reconfiguring while playing");
@@ -779,22 +780,22 @@ static void TestPlaybackStatus(void) {
     CheckTold(Hear(peer, 0.6), @"", @"the headphones suspend while the Mac plays on");
     session.sounding = NO;
     CheckTold([Hear(peer, 0.1) stringByAppendingString:HearUpToAge(session, peer, 2.9)], @"", @"2.9 s of silence, still playing");
-    CheckTold(Await(peer), Told(2, NO, NO), @"3 s of silence, paused");
+    CheckTold(Await(peer, 0.5), Told(2, NO, NO), @"3 s of silence, paused");
     [session beginStreaming];
 
     CheckTold(Subscribe(peer, 3), Told(3, YES, NO), @"subscribing while paused");
     [session setValue:@YES forKey:@"pendingReconfigure"];
-    Check(WaitUntil(^BOOL { return session.configures == 2; }), @"closed again to reconfigure while paused");
+    Check(WaitUntil(1, ^BOOL { return session.configures == 2; }), @"closed again to reconfigure while paused");
     between = Hear(peer, 0.6);
     [session beginStreaming];
     CheckTold([between stringByAppendingString:Hear(peer, 1.3)], @"", @"reconfiguring while paused");
     session.idleSuspendSeconds = 1;
-    BOOL suspended = WaitUntil(^BOOL { return [[session valueForKey:@"idleSuspended"] boolValue]; });
-    CheckTold(Hear(peer, 0.4), @"", @"suspended by silence");
+    BOOL suspended = WaitUntil(1.4, ^BOOL { return [[session valueForKey:@"idleSuspended"] boolValue]; });
+    CheckTold(Hear(peer, 1.2), @"", @"suspended by silence");
     session.idleSuspendSeconds = 30;
     session.sounding = YES;
-    CheckTold(Await(peer), Told(3, NO, YES), @"sound resumes the stream, playing");
-    WaitUntil(^BOOL { return session.starts > 0; });
+    CheckTold(Await(peer, 0.4), Told(3, NO, YES), @"sound resumes the stream, playing");
+    WaitUntil(0.4, ^BOOL { return session.starts > 0; });
     Check(suspended && session.starts == 1, @"the stream was suspended and resumed once");
 
     NSString *press = @"90 11 0E 00 48 7C ", *accepted = @"92 11 0E 09 48 7C ";
@@ -817,7 +818,7 @@ static void TestPlaybackStatus(void) {
     CheckTold(Say(peer, pause), [pauseAccepted stringByAppendingString:Told(6, NO, NO)], @"pause button the Mac ignores, paused at once");
     (void)Subscribe(peer, 7);
     CheckTold(HearUpToAge(session, peer, 2.9), @"", @"nothing more within the grace period");
-    CheckTold(Await(peer), Told(7, NO, YES), @"sound goes on after it, playing");
+    CheckTold(Await(peer, 0.5), Told(7, NO, YES), @"sound goes on after it, playing");
     session.sounding = NO;
     (void)Subscribe(peer, 8);
     CheckTold(HearUpToAge(session, peer, 2.9), @"", @"silence, still playing");

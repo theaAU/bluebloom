@@ -240,6 +240,7 @@ cc_test(
 cc_test(
     name = "idle_suspend_realtime",
     size = "medium",
+    env = {"IDLE_SUSPEND_REALTIME": "1"},
     tags = ["manual"],
     deps = [":idle_suspend_lib"],
 )
