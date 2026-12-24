@@ -17,7 +17,6 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) int batteryPercent;
 
 - (instancetype)initWithSocket:(L2CAPSocket *)socket;
-- (BOOL)repeatBatteryIndicator;
 - (void)close;
 
 @end

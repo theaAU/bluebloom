@@ -117,6 +117,7 @@ static const double kAvrcpSetupWindow = kConfigureAfterLinkSeconds;
 const double A2DPDefaultIdleSuspendSeconds = 4;
 static const double kKeepAwakeIntervalSeconds = 20;
 static const double kKeepAwakeLimitSeconds = 15 * 60;
+static const double kHeadphonesSleepSeconds = 30;
 NSString *const VirtualDeviceUID = @kBBDeviceUID;
 // Maximum number of close-and-reopen attempts after the media channel is refused
 static const NSUInteger kMediaRetries = 2;
@@ -368,6 +369,7 @@ static int ConfirmOutputDelay(DelayEvidence *evidence, double milliseconds, uint
     BOOL _remoteSuspendSawSilence;
     uint64_t _suspendedTicks;
     uint64_t _keepAwakeTicks;
+    uint64_t _keepAwakeFailureTicks;
     uint64_t _streamingSinceTicks;
     BOOL _wifi24GHz;
     BOOL _bleHIDCoex;             // a Bluetooth LE pointer shares the radio (A2DPBLEHIDCoexActiveCached at the last check)
@@ -2517,10 +2519,16 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         _keepAwakeTicks = 0;
         return;
     }
-    if (BBTicksToSeconds(now - (started ? _keepAwakeTicks : _suspendedTicks)) < kKeepAwakeIntervalSeconds) return;
-    if (![_gateway repeatBatteryIndicator]) return;
+    double quiet = BBTicksToSeconds(now - (started ? _keepAwakeTicks : _suspendedTicks));
+    if (quiet < kKeepAwakeIntervalSeconds) return;
+    if (![_avrcp queryToKeepAwake]) {
+        if (quiet < kHeadphonesSleepSeconds || _keepAwakeFailureTicks > _suspendedTicks) return;
+        _keepAwakeFailureTicks = now;
+        BBLog(@"Could not keep the headphones awake while suspended: %@", _avrcp ? @"the AVRCP query could not be sent" : @"no AVRCP channel");
+        return;
+    }
     if (!started) {
-        BBLog(@"Keeping the headphones awake while suspended: an HFP battery indicator every %.0f s, for up to %.0f minutes",
+        BBLog(@"Keeping the headphones awake while suspended: an AVRCP query every %.0f s, for up to %.0f minutes",
               kKeepAwakeIntervalSeconds, kKeepAwakeLimitSeconds / 60);
     }
     _keepAwakeTicks = now;

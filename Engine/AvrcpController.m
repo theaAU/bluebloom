@@ -52,7 +52,10 @@ static size_t AvctpMessageLength(const uint8_t *bytes, size_t available) {
     }
 }
 
+static const NSUInteger kLabelCount = 16;
+
 @implementation AvrcpController {
+    int _keepAwakeLabel;
     L2CAPSocket *_socket;
     NSMutableData *_buffer;
     uint8_t _nextLabel;
@@ -74,6 +77,7 @@ static const int kCapabilityAttempts = 3;
         _buffer = [NSMutableData data];
         _pending = [NSMutableDictionary dictionary];
         _statusNotifyLabel = -1;
+        _keepAwakeLabel = -1;
         __weak typeof(self) weakSelf = self;
         socket.packetHandler = ^(NSData *data) { [weakSelf received:data]; };
         socket.closedHandler = ^{
@@ -105,12 +109,12 @@ static const int kCapabilityAttempts = 3;
     }
 }
 
-- (void)sendLabel:(uint8_t)label type:(int)type frame:(NSData *)frame {
+- (BOOL)sendLabel:(uint8_t)label type:(int)type frame:(NSData *)frame {
     NSMutableData *packet = [NSMutableData dataWithCapacity:3 + frame.length];
     uint8_t header[3] = { (uint8_t)(label << 4 | type << 1), kAvctpPid >> 8, kAvctpPid & 0xFF };
     [packet appendBytes:header length:3];
     [packet appendData:frame];
-    [_socket send:packet];
+    return [_socket send:packet];
 }
 
 static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, size_t length) {
@@ -124,13 +128,19 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
     return frame;
 }
 
-// Returns the transaction label used. Labels are 4 bits, and the volume subscription keeps one waiting for as long as
-// the volume doesn't change on the headphones, so skip any label that still has a reply pending: reusing it would hand
-// this command's response to that reply and drop the subscription.
-- (uint8_t)sendVendor:(uint8_t)ctype pdu:(uint8_t)pdu params:(const uint8_t *)params length:(size_t)length reply:(VendorReply)reply {
+// Labels are 4 bits, and the volume subscription keeps one waiting for as long as the volume doesn't change on the
+// headphones, so skip any label that still has a reply pending: reusing it would hand this command's response to that
+// reply and drop the subscription.
+- (uint8_t)takeLabel {
     uint8_t label = _nextLabel;
-    for (int i = 0; i < 16 && _pending[@(label)]; i++) label = (uint8_t)((label + 1) & 0x0F);
+    for (NSUInteger i = 0; i < kLabelCount && _pending[@(label)]; i++) label = (uint8_t)((label + 1) & 0x0F);
     _nextLabel = (uint8_t)((label + 1) & 0x0F);
+    return label;
+}
+
+// Returns the transaction label used
+- (uint8_t)sendVendor:(uint8_t)ctype pdu:(uint8_t)pdu params:(const uint8_t *)params length:(size_t)length reply:(VendorReply)reply {
+    uint8_t label = [self takeLabel];
     if (reply) _pending[@(label)] = [reply copy];
     [self sendLabel:label type:kAvctpCommand frame:VendorFrame(ctype, pdu, params, length)];
     return label;
@@ -286,6 +296,21 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
         [strongSelf log:[NSString stringWithFormat:@"AVRCP: no answer to the capability query within %.1f s, asking again (attempt %d)", kCapabilityRetrySeconds, attempt + 1]];
         [strongSelf queryCapabilities:attempt + 1];
     });
+}
+
+- (BOOL)queryToKeepAwake {
+    if (_pending.count >= kLabelCount) return NO;
+    uint8_t label = [self takeLabel];
+    uint8_t capability = kCapabilityEventsSupported;
+    if (![self sendLabel:label type:kAvctpCommand frame:VendorFrame(kCtypeStatus, kPduGetCapabilities, &capability, 1)]) return NO;
+    if (_keepAwakeLabel >= 0) [_pending removeObjectForKey:@(_keepAwakeLabel)];
+    _keepAwakeLabel = label;
+    __weak typeof(self) weakSelf = self;
+    _pending[@(label)] = ^(uint8_t ctype, const uint8_t *params, size_t length) {
+        typeof(self) strongSelf = weakSelf;
+        if (strongSelf && ctype != kCtypeInterim) strongSelf->_keepAwakeLabel = -1;
+    };
+    return YES;
 }
 
 - (void)registerVolume {
