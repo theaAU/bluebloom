@@ -10,8 +10,9 @@ description = "Run the offline codec tests"
 run = "bazelisk test //tools/codectest:all //third_party/aptx-adaptive:all"
 
 [tasks.codectest]
-description = "Encode a test tone with every codec, no headphones needed"
+description = "Encode a test tone with every codec and run the streaming tests, no headphones needed"
 run = [
+  "bazelisk test //tools/codectest:streamer_pacing //tools/codectest:streamer_pacing_realtime",
   "bazelisk build //CLI:bluebloom",
   "bazel-bin/CLI/bluebloom codectest",
   "bazel-bin/CLI/bluebloom codectest --preset aptx-adaptive=265",

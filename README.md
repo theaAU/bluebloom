@@ -109,7 +109,7 @@ Headphones that haven't been tested yet are very welcome: the **Headphones repor
 ```sh
 mise run build        # the app and the command-line tool
 mise run test         # offline codec tests
-mise run codectest    # encode a test tone with every codec, no headphones needed
+mise run codectest    # encode a test tone with every codec and run the streaming tests, no headphones needed
 mise exec -- bazelisk run //tools/codectest:sbc_roundtrip    # also aac_roundtrip, ldac_roundtrip
 ```
 
