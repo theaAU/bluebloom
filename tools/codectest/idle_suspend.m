@@ -7,13 +7,18 @@
 #import <mach/mach_time.h>
 #import <objc/runtime.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #import "A2DPProtocol.h"
 #import "A2DPSource.h"
 #import "BBLog.h"
+#import "HandsfreeGateway.h"
 #import "SystemAudio.h"
 
 static int gFailures;
+static const NSInteger kMediaReady = 7;
+static const NSInteger kStreaming = 8;
 
 static void Check(BOOL ok, NSString *format, ...) NS_FORMAT_FUNCTION(2, 3);
 static void Check(BOOL ok, NSString *format, ...) {
@@ -70,6 +75,7 @@ static void TestResume(void) {
 
 @interface A2DPSource (IdleTest)
 - (void)idleTick;
+- (void)keepAwakeAt:(uint64_t)now;
 @end
 
 @interface OfflineSession : A2DPSource
@@ -115,8 +121,7 @@ static OfflineSession *SuspendedSession(BOOL remote, double seconds) {
     session.capture = capture;
     session.useVirtualDevice = YES;
     [session setValue:capture forKey:@"systemAudio"];
-    const NSInteger mediaReady = 7;
-    [session setValue:@(mediaReady) forKey:@"state"];
+    [session setValue:@(kMediaReady) forKey:@"state"];
     [session setValue:@YES forKey:remote ? @"remoteSuspended" : @"idleSuspended"];
     SetSuspendedFor(session, seconds);
     return session;
@@ -259,6 +264,182 @@ static void TestStaleEvents(void) {
     [NSUserDefaults.standardUserDefaults registerDefaults:@{@"BBExpTestSuspendAfterSeconds": @0}];
 }
 
+static const double kTickSeconds = 0.22;
+
+@interface Handsfree : NSObject
+@property (nonatomic) L2CAPSocket *socket;
+@property (nonatomic) HandsfreeGateway *gateway;
+@property (nonatomic) int peer;
+@end
+
+@implementation Handsfree
+- (instancetype)init {
+    if ((self = [super init])) {
+        int fds[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) exit(2);
+        _peer = fds[1];
+        _socket = [[L2CAPSocket alloc] initWithFD:fds[0] outMTU:666];
+        _gateway = [[HandsfreeGateway alloc] initWithSocket:_socket];
+    }
+    return self;
+}
+
+- (NSString *)received {
+    char buffer[4096];
+    NSMutableString *text = [NSMutableString string];
+    ssize_t count;
+    while ((count = recv(_peer, buffer, sizeof buffer, MSG_DONTWAIT)) > 0) {
+        [text appendString:[[NSString alloc] initWithBytes:buffer length:(NSUInteger)count encoding:NSASCIIStringEncoding]];
+    }
+    return text;
+}
+
+- (NSString *)ask:(NSString *)command {
+    self.socket.packetHandler([[command stringByAppendingString:@"\r"] dataUsingEncoding:NSASCIIStringEncoding]);
+    return [self received];
+}
+
+- (void)dealloc {
+    [_gateway close];
+    close(_peer);
+}
+@end
+
+static Handsfree *ConnectedHandsfree(void) {
+    Handsfree *handsfree = [Handsfree new];
+    [handsfree ask:@"AT+CMER=3,0,0,1"];
+    return handsfree;
+}
+
+static OfflineSession *HandsfreeSession(BOOL remote, Handsfree *handsfree) {
+    OfflineSession *session = SuspendedSession(remote, 0);
+    [session setValue:handsfree.gateway forKey:@"gateway"];
+    return session;
+}
+
+static uint64_t SuspendedTicks(OfflineSession *session) {
+    return [[session valueForKey:@"suspendedTicks"] unsignedLongLongValue];
+}
+
+static NSString *RunFor(OfflineSession *session, Handsfree *handsfree, double from, double to) {
+    uint64_t suspended = SuspendedTicks(session);
+    for (double at = from; at < to; at += kTickSeconds) [session keepAwakeAt:suspended + BBSecondsToTicks(at)];
+    return [handsfree received];
+}
+
+static void TestKeepAwakeSchedule(void) {
+    printf("keep a suspended headset awake\n");
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    BBLogSetSink(^(NSString *line) { [lines addObject:line]; });
+    for (int remote = 0; remote < 2; remote++) {
+        Handsfree *handsfree = ConnectedHandsfree();
+        OfflineSession *session = HandsfreeSession(remote, handsfree);
+        uint64_t suspended = SuspendedTicks(session);
+        for (int round = 0; round < 2; round++) {
+            [lines removeAllObjects];
+            int messages = 0;
+            double last = 0, longest = 0;
+            for (double at = 0; at < 960; at += kTickSeconds) {
+                [session keepAwakeAt:suspended + BBSecondsToTicks(at)];
+                if ([handsfree received].length) {
+                    messages++;
+                    longest = MAX(longest, at - last);
+                    last = at;
+                }
+            }
+            longest = MAX(longest, 900 - last);
+            Check(messages > 0 && messages <= 45 && longest < 30 && last < 900,
+                  @"suspended by %@, suspension %d: %d messages, longest gap %.1f s, last at %.1f s",
+                  remote ? @"the headphones" : @"silence", round + 1, messages, longest, last);
+            Check(lines.count == 2, @"one log line at the start and one at the end (%lu)", (unsigned long)lines.count);
+            suspended += BBSecondsToTicks(1000);
+            [session setValue:@(suspended) forKey:@"suspendedTicks"];
+        }
+    }
+    BBLogSetSink(nil);
+
+    Handsfree *handsfree = ConnectedHandsfree();
+    OfflineSession *session = HandsfreeSession(NO, handsfree);
+    BOOL first = RunFor(session, handsfree, 0, 21).length > 0;
+    [session setValue:@(SuspendedTicks(session) + BBSecondsToTicks(35)) forKey:@"suspendedTicks"];
+    BOOL early = RunFor(session, handsfree, 0, 19.5).length > 0;
+    Check(first && !early && RunFor(session, handsfree, 19.5, 21).length, @"a second suspension starts its own 20 s");
+}
+
+static void TestKeepAwakeStates(void) {
+    Handsfree *handsfree = ConnectedHandsfree();
+    OfflineSession *session = HandsfreeSession(NO, handsfree);
+    SetSuspendedFor(session, 20.5);
+    [session idleTick];
+    Check([handsfree received].length, @"the idle check sends the message");
+
+    for (NSString *flag in @[@"stopping", @"commandInFlight"]) {
+        session = HandsfreeSession(NO, handsfree);
+        SetSuspendedFor(session, 20.5);
+        [session setValue:@YES forKey:flag];
+        [session idleTick];
+        Check(![handsfree received].length, @"nothing is sent with %@", flag);
+    }
+
+    session = HandsfreeSession(NO, handsfree);
+    [session setValue:@(kStreaming) forKey:@"state"];
+    Check(!RunFor(session, handsfree, 0, 60).length, @"nothing is sent while streaming");
+    [session setValue:@(kMediaReady) forKey:@"state"];
+    [session setValue:@NO forKey:@"idleSuspended"];
+    Check(!RunFor(session, handsfree, 0, 60).length, @"nothing is sent before the first START");
+    [session setValue:@YES forKey:@"idleSuspended"];
+    [session setValue:nil forKey:@"gateway"];
+    Check(!RunFor(session, handsfree, 0, 60).length, @"nothing is sent without a hands-free channel");
+
+    handsfree = [Handsfree new];
+    session = HandsfreeSession(NO, handsfree);
+    Check(!RunFor(session, handsfree, 0, 60).length, @"nothing is sent before the hands-free handshake");
+    [handsfree ask:@"AT+CMER=3,0,0,1"];
+    Check(RunFor(session, handsfree, 60, 60.3).length, @"a handshake during the suspension starts the messages");
+}
+
+static void TestKeepAwakeIndicators(void) {
+    Handsfree *handsfree = ConnectedHandsfree();
+    OfflineSession *session = HandsfreeSession(NO, handsfree);
+    NSArray<NSString *> *names = [[handsfree ask:@"AT+CIND=?"] componentsSeparatedByString:@"(\""];
+    NSUInteger battery = 0;
+    for (NSUInteger i = 1; i < names.count; i++) {
+        if ([names[i] hasPrefix:@"battchg"]) battery = i;
+    }
+    NSString *answer = [[handsfree ask:@"AT+CIND?"] componentsSeparatedByString:@"+CIND: "].lastObject;
+    NSArray<NSString *> *values = [[answer componentsSeparatedByString:@"\r"].firstObject componentsSeparatedByString:@","];
+    if (battery == 0 || values.count < battery) exit(2);
+    NSString *expected = [NSString stringWithFormat:@"\r\n+CIEV: %lu,%@\r\n", (unsigned long)battery, values[battery - 1]];
+    Check([RunFor(session, handsfree, 0, 21) isEqualToString:expected], @"the message repeats the battery value of the AT+CIND? answer");
+
+    const struct { const char *command; BOOL sends; } steps[] = {
+        { "AT+BIA=1,1,1,1,1,1,0", NO }, { "AT+BIA=1,1,1,1,1,1", NO }, { "AT+BIA=,,,,,,", NO }, { "AT+BIA=0,0,0,0,0,0,1", YES },
+        { "AT+CMER=3,0,0,0", NO }, { "AT+CMER=3,0,0,1", YES }, { "AT+CMER=0", NO },
+    };
+    for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        NSString *reply = [handsfree ask:@(steps[i].command)];
+        session = HandsfreeSession(NO, handsfree);
+        BOOL sent = RunFor(session, handsfree, 0, 60).length > 0;
+        Check([reply isEqualToString:@"\r\nOK\r\n"] && sent == steps[i].sends, @"%s: messages %@", steps[i].command, sent ? @"on" : @"off");
+    }
+}
+
+static void TestKeepAwakeFailedSend(void) {
+    Handsfree *handsfree = ConnectedHandsfree();
+    OfflineSession *session = HandsfreeSession(NO, handsfree);
+    char filler[4096] = {0};
+    for (size_t size = sizeof filler; size > 0;) {
+        if ([handsfree.socket sendBytes:filler length:size] < 0) size /= 2;
+    }
+    uint64_t suspended = SuspendedTicks(session);
+    for (double at = 0; at < 22; at += kTickSeconds) [session keepAwakeAt:suspended + BBSecondsToTicks(at)];
+    BOOL refused = ![[handsfree received] containsString:@"+CIEV"];
+    BOOL suspendedStill = [[session valueForKey:@"state"] intValue] == kMediaReady && ![[session valueForKey:@"stopping"] boolValue];
+    [session keepAwakeAt:suspended + BBSecondsToTicks(22.2)];
+    Check(refused && suspendedStill && [[handsfree received] containsString:@"+CIEV"],
+          @"a full channel leaves the stream alone and the next check sends the message");
+}
+
 int main(void) {
     @autoreleasepool {
         TestSuspendAfterChoice();
@@ -268,6 +449,10 @@ int main(void) {
         TestNotifications();
         TestSoundEvents();
         TestStaleEvents();
+        TestKeepAwakeSchedule();
+        TestKeepAwakeStates();
+        TestKeepAwakeIndicators();
+        TestKeepAwakeFailedSend();
         printf("%s: %d failure%s\n", gFailures ? "FAILED" : "ALL PASSED", gFailures, gFailures == 1 ? "" : "s");
     }
     return gFailures ? 1 : 0;

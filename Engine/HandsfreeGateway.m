@@ -10,11 +10,15 @@ static NSArray<NSString *> *BINDEnabled(void) { return @[@"+BIND: 1,1", @"+BIND:
 static NSString *const kIndicatorList = @"+CIND: (\"service\",(0,1)),(\"call\",(0,1)),(\"callsetup\",(0-3)),(\"callheld\",(0-2)),"
                                          @"(\"signal\",(0-5)),(\"roam\",(0,1)),(\"battchg\",(0-5))";
 static NSString *const kIndicatorValues = @"+CIND: 1,0,0,0,5,0,5";
+static NSString *const kBatteryIndicator = @"\r\n+CIEV: 7,5\r\n";
+static const NSUInteger kBatteryIndicatorIndex = 7;
 // Apple accessory commands (Accessory Design Guidelines for Apple Devices, HFP section): the AG replies "+XAPL=iPhone,<features>",
 // feature bit 1 = battery reporting, bit 2 = charging/dock state; the headphones then report battery with AT+IPHONEACCEV. 7 matches macOS bluetoothd's reply without Siri
 static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 
 @implementation HandsfreeGateway {
+    BOOL _indicatorsReported;
+    BOOL _batteryIndicatorOff;
     L2CAPSocket *_socket;
     NSMutableData *_buffer;
 }
@@ -71,6 +75,9 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
     } else if ([upper isEqualToString:@"AT+CIND?"]) {
         [self reply:@[kIndicatorValues] ok:YES];
     } else if ([upper hasPrefix:@"AT+CMER="]) {
+        NSArray<NSString *> *fields = [[command substringFromIndex:8] componentsSeparatedByString:@","];
+        _indicatorsReported = fields.count > 3 && fields[0].intValue == 3 && fields[3].intValue != 0;
+        if (!_indicatorsReported) [self log:@"HFP: headphones turned indicator reports off"];
         [self reply:@[] ok:YES];
         if (!_serviceLevelConnected) {
             _serviceLevelConnected = YES;
@@ -103,10 +110,16 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
         NSArray<NSString *> *fields = [[command substringFromIndex:8] componentsSeparatedByString:@","];
         if (fields.count == 2 && fields[0].intValue == 2) [self updateBattery:fields[1].intValue];
         [self reply:@[] ok:YES];
+    } else if ([upper hasPrefix:@"AT+BIA="]) {
+        NSArray<NSString *> *fields = [[command substringFromIndex:7] componentsSeparatedByString:@","];
+        NSString *battery = fields.count >= kBatteryIndicatorIndex ? fields[kBatteryIndicatorIndex - 1] : @"";
+        if (battery.length) _batteryIndicatorOff = battery.intValue == 0;
+        if (_batteryIndicatorOff) [self log:@"HFP: headphones turned the battery indicator off"];
+        [self reply:@[] ok:YES];
     } else if ([upper isEqualToString:@"AT+COPS?"]) {
         [self reply:@[@"+COPS: 0,0,\"\""] ok:YES];
     } else if ([upper hasPrefix:@"AT+CMEE"] || [upper hasPrefix:@"AT+CLIP"] || [upper hasPrefix:@"AT+CCWA"] || [upper hasPrefix:@"AT+NREC"] ||
-               [upper hasPrefix:@"AT+VGS"] || [upper hasPrefix:@"AT+VGM"] || [upper hasPrefix:@"AT+BIA"] || [upper hasPrefix:@"AT+COPS="] ||
+               [upper hasPrefix:@"AT+VGS"] || [upper hasPrefix:@"AT+VGM"] || [upper hasPrefix:@"AT+COPS="] ||
                [upper isEqualToString:@"AT+CLCC"] || [upper isEqualToString:@"AT+CNUM"] || [upper isEqualToString:@"AT+BTRH?"] ||
                [upper hasPrefix:@"AT+BAC="] || [upper hasPrefix:@"AT+CHLD="] || [upper hasPrefix:@"AT+APLEFM"]) {
         // A gateway with no calls only needs to acknowledge these queries/settings; there is no call list, number, or held call
@@ -124,6 +137,11 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
     _batteryPercent = percent;
     [self log:[NSString stringWithFormat:@"Headphones battery %d%%", percent]];
     if (_batteryHandler) _batteryHandler(percent);
+}
+
+- (BOOL)repeatBatteryIndicator {
+    if (!_indicatorsReported || _batteryIndicatorOff) return NO;
+    return [_socket send:[kBatteryIndicator dataUsingEncoding:NSASCIIStringEncoding]];
 }
 
 - (void)close {

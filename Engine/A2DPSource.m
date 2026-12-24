@@ -115,6 +115,8 @@ static const double kAvrcpSetupWindow = kConfigureAfterLinkSeconds;
 // interface. START again when there is sound. The sound captured before START is dropped (SystemAudioSource dropBacklog), so
 // the start of that sound is not played
 const double A2DPDefaultIdleSuspendSeconds = 4;
+static const double kKeepAwakeIntervalSeconds = 20;
+static const double kKeepAwakeLimitSeconds = 15 * 60;
 NSString *const VirtualDeviceUID = @kBBDeviceUID;
 // Maximum number of close-and-reopen attempts after the media channel is refused
 static const NSUInteger kMediaRetries = 2;
@@ -365,6 +367,7 @@ static int ConfirmOutputDelay(DelayEvidence *evidence, double milliseconds, uint
     BOOL _remoteSuspended;
     BOOL _remoteSuspendSawSilence;
     uint64_t _suspendedTicks;
+    uint64_t _keepAwakeTicks;
     uint64_t _streamingSinceTicks;
     BOOL _wifi24GHz;
     BOOL _bleHIDCoex;             // a Bluetooth LE pointer shares the radio (A2DPBLEHIDCoexActiveCached at the last check)
@@ -2502,6 +2505,23 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     }
 }
 
+- (void)keepAwakeAt:(uint64_t)now {
+    if (_state != SourceStateMediaReady || !(_idleSuspended || _remoteSuspended)) return;
+    BOOL started = _keepAwakeTicks > _suspendedTicks;
+    if (BBTicksToSeconds(now - _suspendedTicks) >= kKeepAwakeLimitSeconds) {
+        if (started) BBLog(@"No longer keeping the headphones awake, suspended for %.0f minutes", kKeepAwakeLimitSeconds / 60);
+        _keepAwakeTicks = 0;
+        return;
+    }
+    if (BBTicksToSeconds(now - (started ? _keepAwakeTicks : _suspendedTicks)) < kKeepAwakeIntervalSeconds) return;
+    if (![_gateway repeatBatteryIndicator]) return;
+    if (!started) {
+        BBLog(@"Keeping the headphones awake while suspended: an HFP battery indicator every %.0f s, for up to %.0f minutes",
+              kKeepAwakeIntervalSeconds, kKeepAwakeLimitSeconds / 60);
+    }
+    _keepAwakeTicks = now;
+}
+
 - (void)idleTick {
     if (_commandInFlight || _stopping) return;
     if (_pendingStallRecovery) {
@@ -2521,6 +2541,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     double quiet = _systemAudio.secondsSinceSound;
     BBExperiments *experiments = [BBExperiments shared];
     uint64_t now = mach_absolute_time();
+    [self keepAwakeAt:now];
 
     if (_state == SourceStateStreaming && _streamer && _media && _codec && _configuration &&
         BBTicksToSeconds(now - _lastWiFiCheckTicks) >= kWiFiCheckInterval) {
