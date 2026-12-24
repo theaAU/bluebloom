@@ -19,6 +19,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) uint64_t silentReads;
 // Seconds since the last non-zero sample was captured; seconds since start if there has never been sound
 @property (nonatomic, readonly) double secondsSinceSound;
+@property (nonatomic, readonly) BOOL capturedSound;
 // Called (on the main queue) when the device's nominal sample rate changes in virtual device mode
 @property (nonatomic, copy, nullable) void (^sampleRateChangedHandler)(double rate);
 

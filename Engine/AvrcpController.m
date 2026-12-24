@@ -146,8 +146,8 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
     return label;
 }
 
-- (void)respondVendor:(uint8_t)label ctype:(uint8_t)ctype pdu:(uint8_t)pdu params:(const uint8_t *)params length:(size_t)length {
-    [self sendLabel:label type:kAvctpResponse frame:VendorFrame(ctype, pdu, params, length)];
+- (BOOL)respondVendor:(uint8_t)label ctype:(uint8_t)ctype pdu:(uint8_t)pdu params:(const uint8_t *)params length:(size_t)length {
+    return [self sendLabel:label type:kAvctpResponse frame:VendorFrame(ctype, pdu, params, length)];
 }
 
 - (void)handleMessage:(const uint8_t *)bytes length:(size_t)length {
@@ -203,6 +203,13 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
 
 #pragma mark As target (TG): answer the headphones
 
+- (void)sendPlayStatus:(uint8_t)ctype label:(uint8_t)label {
+    uint8_t reply[] = { kEventPlaybackStatusChanged, [self playStatus] };
+    BOOL sent = [self respondVendor:label ctype:ctype pdu:kPduRegisterNotification params:reply length:sizeof(reply)];
+    [self log:[NSString stringWithFormat:@"AVRCP: %@ the headphones %@ (%@)", sent ? @"told" : @"could not tell", _playing ? @"playing" : @"paused",
+                                         ctype == kCtypeInterim ? @"interim" : @"changed"]];
+}
+
 - (uint8_t)playStatus {
     return _playing ? kPlayStatusPlaying : kPlayStatusPaused;
 }
@@ -224,8 +231,7 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
         case kPduRegisterNotification:
             if (length >= 1 && params[0] == kEventPlaybackStatusChanged) {
                 _statusNotifyLabel = label;
-                uint8_t reply[] = { kEventPlaybackStatusChanged, [self playStatus] };
-                [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
+                [self sendPlayStatus:kCtypeInterim label:label];
             } else if (length >= 1 && params[0] == kEventTrackChanged) {
                 // Browsing not supported: an all-zero track identifier means "current track selected" (AVRCP 1.4 and later)
                 uint8_t reply[9] = { kEventTrackChanged };
@@ -259,8 +265,7 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
     _playing = playing;
     if (_statusNotifyLabel < 0) return;
     // Each subscription gets only one CHANGED; the headphones need to subscribe again
-    uint8_t reply[] = { kEventPlaybackStatusChanged, [self playStatus] };
-    [self respondVendor:(uint8_t)_statusNotifyLabel ctype:kCtypeChanged pdu:kPduRegisterNotification params:reply length:sizeof(reply)];
+    [self sendPlayStatus:kCtypeChanged label:(uint8_t)_statusNotifyLabel];
     _statusNotifyLabel = -1;
 }
 

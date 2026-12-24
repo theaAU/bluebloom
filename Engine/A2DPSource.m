@@ -119,6 +119,8 @@ static const double kKeepAwakeIntervalSeconds = 20;
 static const double kKeepAwakeLimitSeconds = 15 * 60;
 static const double kHeadphonesSleepSeconds = 30;
 static const double kStreamSettleSeconds = 2.5;
+static const double kPausedAfterSilenceSeconds = 3;
+static const double kButtonGraceSeconds = 3;
 NSString *const VirtualDeviceUID = @kBBDeviceUID;
 // Maximum number of close-and-reopen attempts after the media channel is refused
 static const NSUInteger kMediaRetries = 2;
@@ -371,6 +373,8 @@ static int ConfirmOutputDelay(DelayEvidence *evidence, double milliseconds, uint
     uint64_t _suspendedTicks;
     uint64_t _keepAwakeTicks;
     uint64_t _keepAwakeFailureTicks;
+    BOOL _macPlaying;
+    uint64_t _buttonTicks;
     uint64_t _streamingSinceTicks;
     BOOL _wifi24GHz;
     BOOL _bleHIDCoex;             // a Bluetooth LE pointer shares the radio (A2DPBLEHIDCoexActiveCached at the last check)
@@ -1112,7 +1116,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     };
     _avrcp.operationHandler = ^(AvrcpOperation operation) {
         typeof(self) strongSelf = weakSelf;
-        if (strongSelf && strongSelf->_remoteOperationHandler) strongSelf->_remoteOperationHandler(operation);
+        [strongSelf headphonesPressed:operation];
     };
     _avrcp.closedHandler = ^{
         typeof(self) strongSelf = weakSelf;
@@ -1122,7 +1126,34 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         if (strongSelf->_remoteVolumeHandler) strongSelf->_remoteVolumeHandler(-1);
         [strongSelf updateRaceTimerRate];
     };
+    _avrcp.playing = _macPlaying;
     [_avrcp start];
+}
+
+- (void)headphonesPressed:(AvrcpOperation)operation {
+    if (!_remoteOperationHandler) return;
+    _remoteOperationHandler(operation);
+    if (operation != AvrcpOperationPlay && operation != AvrcpOperationPause) return;
+    _buttonTicks = mach_absolute_time();
+    [self tellPlaying:operation == AvrcpOperationPlay];
+}
+
+- (void)tellPlaying:(BOOL)playing {
+    _macPlaying = playing;
+    _avrcp.playing = playing;
+}
+
+- (void)updatePlaybackStatus {
+    BOOL suspended = _state == SourceStateMediaReady && (_idleSuspended || _remoteSuspended);
+    if (_state != SourceStateStreaming && !suspended) return;
+    double quiet = _systemAudio.secondsSinceSound;
+    if (_buttonTicks) {
+        double sinceGrace = BBTicksToSeconds(mach_absolute_time() - _buttonTicks) - kButtonGraceSeconds;
+        if (sinceGrace < 0 || (!_macPlaying && quiet >= sinceGrace)) return;
+        _buttonTicks = 0;
+    }
+    if (quiet >= kPausedAfterSilenceSeconds) [self tellPlaying:NO];
+    else if (_systemAudio.capturedSound) [self tellPlaying:YES];
 }
 
 - (BOOL)setRemoteVolume:(int)volume {
@@ -2589,8 +2620,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         }
     }
 
-    // Playback status reported to the headphones: streaming, or suspended by them, and sound within the last 1 s
-    _avrcp.playing = (_state == SourceStateStreaming || _remoteSuspended) && quiet < 1;
+    [self updatePlaybackStatus];
     BOOL suspended = _state == SourceStateMediaReady && (_idleSuspended || _remoteSuspended);
     if (suspended) [_systemAudio keepRecentOnly];
     _systemAudio.lowPower = suspended;
@@ -2634,6 +2664,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
 
 - (void)resumeStreamFromSuspend {
     if (_commandInFlight) return;
+    [self updatePlaybackStatus];
     _commandInFlight = YES;
     _systemAudio.suspendedSoundHandler = nil;
     double suspended = BBTicksToSeconds(mach_absolute_time() - _suspendedTicks);

@@ -196,11 +196,12 @@ objc_library(
     name = "idle_suspend_lib",
     testonly = True,
     srcs = ["idle_suspend.m"],
+    linkopts = ["-ObjC"],
     deps = ["//Engine"],
 )
 
 cc_test(
     name = "idle_suspend",
-    size = "small",
+    size = "medium",
     deps = [":idle_suspend_lib"],
 )

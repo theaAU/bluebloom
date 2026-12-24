@@ -71,6 +71,7 @@ static NSString *StatusText(OSStatus status) {
     BOOL _ownsDevice;
     NSString *_sourceName;
     _Atomic uint64_t _lastSoundTicks;
+    uint64_t _startTicks;
     AudioObjectPropertyListenerBlock _rateListener;
     // Virtual device mode: periodically read a custom property to fetch sound (no input is opened, so macOS does not show the microphone as in use)
     BOOL _pollMode;
@@ -282,6 +283,15 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
     return _silentReads;
 }
 
+- (void)noteCaptureStart {
+    _startTicks = mach_absolute_time();
+    atomic_store(&_lastSoundTicks, _startTicks);
+}
+
+- (BOOL)capturedSound {
+    return atomic_load_explicit(&_lastSoundTicks, memory_order_relaxed) != _startTicks;
+}
+
 - (double)secondsSinceSound {
     static mach_timebase_info_data_t timebase;
     if (!timebase.denom) mach_timebase_info(&timebase);
@@ -306,7 +316,7 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
     ChunkWindow *chunkWindow = &_chunkWindow;
     _Atomic size_t *chunkFrames = &_chunkFrames;
     size_t chunkLimit = (size_t)(kPCMSourceMaxChunkSeconds * _format.mSampleRate);
-    atomic_store(&_lastSoundTicks, mach_absolute_time());
+    [self noteCaptureStart];
     // IO thread: copy only; single-producer single-consumer ring buffer
     OSStatus status = AudioDeviceCreateIOProcIDWithBlock(&_procID, _aggregateID, NULL,
         ^(const AudioTimeStamp *now, const AudioBufferList *input, const AudioTimeStamp *inputTime, AudioBufferList *output, const AudioTimeStamp *outputTime) {
@@ -421,7 +431,7 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
 - (void)startPolling {
     _cursor = -1;
     _generation = 0;
-    atomic_store(&_lastSoundTicks, mach_absolute_time());
+    [self noteCaptureStart];
     _pollQueue = dispatch_queue_create("aptx.device-poll", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     _pollTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _pollQueue);
     // A new stream fetches at the streaming interval, whatever lowPower was left at before a stop
