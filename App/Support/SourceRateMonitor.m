@@ -75,7 +75,8 @@ static NSString *const kPredicate = @"process == \"Music\" AND ((category == \"P
 }
 
 // A pipe whose writer is gone stays readable (end of file), so a handler left on it is called over and over and takes a whole
-// core for as long as the handle lives: take it off whenever the process ends
+// core for as long as the handle lives. When the process ends by itself the handler takes itself off at end of file, so the last
+// lines are still read
 static void StopReading(NSTask *task) {
     ((NSPipe *)task.standardOutput).fileHandleForReading.readabilityHandler = nil;
 }
@@ -99,7 +100,6 @@ static void StopReading(NSTask *task) {
         dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf received:data]; });
     };
     task.terminationHandler = ^(NSTask *finished) {
-        StopReading(finished);
         // If the log process exits unexpectedly, restart it after a few seconds
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [weakSelf launch]; });
     };
