@@ -97,6 +97,7 @@
     if (!_running) return;
     BOOL requested = _connectRequested;
     _connectRequested = NO;
+    if (requested) _sessionStatus = LinkStatusConnecting;
     A2DPSource *session = [[A2DPSource alloc] initWithDevice:_device mode:SourceModePlay rate:0 file:nil seconds:0 systemAudio:!_virtualDevice];
     session.useVirtualDevice = _virtualDevice;
     session.waitForLink = !requested;

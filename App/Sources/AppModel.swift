@@ -428,13 +428,15 @@ final class AppModel {
                     self.startAfterStop = false
                     self.connectAfterStop = false
                     self.startController(connect: connect)
+                    if !self.isAttempting { self.outputPress.forget() }
                 }
             }
         }
     }
 
     func restartController(connect: Bool = false) {
-        stopController { [weak self] in self?.startController(connect: connect) }
+        stopController()
+        startController(connect: connect)
     }
 
     private func codecOptions(for address: String) -> CodecOptions {
@@ -472,7 +474,7 @@ final class AppModel {
         // -1 when the engine has no battery level (HFP not held by Blue Bloom, session reconnecting); the UI then uses the one recorded by the system
         self.battery = battery
         refreshSessionInfo()
-        let pressTaken = outputPress.linkReported(connected: isConnected, attempting: controller?.isAttempting == true)
+        let pressTaken = outputPress.linkReported(connected: isConnected, attempting: isAttempting)
         updateOutputRouting(previous: previous, pressTaken: pressTaken)
         updateAwdlSuppression()
         publishBattery()
@@ -509,7 +511,7 @@ final class AppModel {
 
     // Connect / Retry: the user asks to connect the current headphones now
     func connectNow() {
-        if let controller { controller.connectNow() } else { startController(connect: true) }
+        if let controller, !stopping { controller.connectNow() } else { startController(connect: true) }
     }
 
     // Nothing is connecting: offer to connect (after a failed attempt, to retry)
@@ -731,6 +733,8 @@ final class AppModel {
         })
     }
 
+    private var isAttempting: Bool { connectAfterStop || controller?.isAttempting == true }
+
     private var canStreamOutput: Bool { isConnected && controller?.isSessionActive == true }
 
     private func switchOutput() {
@@ -766,7 +770,7 @@ final class AppModel {
     }
 
     func useBlueBloomOutput() {
-        outputPress.press(connected: isConnected, attempting: controller?.isAttempting == true, wanted: { [weak self] in
+        outputPress.press(connected: isConnected, attempting: isAttempting, wanted: { [weak self] in
             MainActor.assumeIsolated { self?.canStreamOutput ?? false }
         }, perform: { [weak self] in
             MainActor.assumeIsolated {

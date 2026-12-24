@@ -5,6 +5,7 @@
 #import "VirtualDeviceProtocol.h"
 #import <CoreAudio/CoreAudio.h>
 #include <mach/mach_time.h>
+#import <objc/runtime.h>
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "line %d: %s\n", __LINE__, #condition); exit(1); } } while (0)
 
@@ -301,6 +302,63 @@ static void CheckPressOutlastsReconnect(OutputSwitchWait *wait) {
     CHECK(switches == 1 && !press.waiting);
 }
 
+static void CheckPressCarriedToNewHeadphones(OutputSwitchWait *wait, Link old, BOOL automatic) {
+    SettleAt(87);
+    OutputSwitchPress *press = PressDuring(wait, kAttempting);
+    [press forget];
+    __block BOOL sessionActive = NO;
+    Report(press, old);
+    switches = registrations = 0;
+    [press pressWhileConnected:old == kConnected attempting:YES wanted:^BOOL { return sessionActive; } perform:^{
+        switches++;
+        switchedAt = mach_absolute_time();
+    }];
+    CHECK(press.waiting && switches == 0 && registrations == 0);
+    Report(press, kAttempting);
+    Report(press, kAttempting);
+    CHECK(press.waiting && switches == 0);
+    sessionActive = YES;
+    Request(117);
+    __block unsigned automaticSwitches = 0;
+    BOOL taken = Report(press, kConnected);
+    if (automatic && !taken) [wait beginWhileWanted:Always perform:^{ automaticSwitches++; }];
+    CHECK(taken && press.waiting && switches == 0);
+    uint64_t noticed = Notice(117);
+    CHECK(RunUntilSwitched());
+    CHECK(BBTicksToSeconds(switchedAt - noticed) >= 0.1);
+    CheckFinishedOnce();
+    CHECK(!press.waiting && automaticSwitches == 0);
+}
+
+static NSMutableArray<A2DPSource *> *startedSessions;
+
+static void RecordStart(A2DPSource *session, SEL _cmd) {
+    [startedSessions addObject:session];
+}
+
+static void CheckAttemptingBeforeFirstReport(void) {
+    startedSessions = [NSMutableArray array];
+    Method start = class_getInstanceMethod(A2DPSource.class, @selector(start));
+    IMP original = method_setImplementation(start, (IMP)RecordStart);
+    StreamController *controller = [[StreamController alloc] initWithDevice:(IOBluetoothDevice *)[NSObject new] virtualDevice:YES];
+    [controller start];
+    CHECK(startedSessions.count == 1);
+    startedSessions[0].statusHandler(LinkStatusStandby, 0, -1);
+    CHECK(!controller.attempting);
+    [controller connectNow];
+    CHECK(controller.attempting);
+    uint64_t end = mach_absolute_time() + BBSecondsToTicks(5);
+    while (startedSessions.count < 2 && mach_absolute_time() < end) Run(0.05);
+    CHECK(startedSessions.count == 2 && !startedSessions[1].waitForLink);
+    CHECK(controller.attempting);
+    __block BOOL stopped = NO;
+    [controller stopWithCompletion:^{ stopped = YES; }];
+    end = mach_absolute_time() + BBSecondsToTicks(5);
+    while (!stopped && mach_absolute_time() < end) Run(0.05);
+    CHECK(stopped && !controller.attempting);
+    method_setImplementation(start, original);
+}
+
 @interface StreamController (Session)
 - (void)session:(NSUInteger)generation reported:(LinkStatus)status rate:(double)rate battery:(int)battery;
 @end
@@ -431,7 +489,12 @@ int main(void) {
         CheckPressYieldsToChosenOutput(wait);
         CheckPressTakesOverAutomaticWait(wait);
         CheckPressOutlastsReconnect(wait);
+        for (NSNumber *old in @[@(kDown), @(kConnected)]) {
+            CheckPressCarriedToNewHeadphones(wait, old.integerValue, YES);
+            CheckPressCarriedToNewHeadphones(wait, old.integerValue, NO);
+        }
         CheckAttempting();
+        CheckAttemptingBeforeFirstReport();
 
         published = NO;
         CheckImmediate(wait);
