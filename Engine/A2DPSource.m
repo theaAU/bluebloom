@@ -120,6 +120,7 @@ static const double kKeepAwakeIntervalSeconds = 20;
 static const double kKeepAwakeLimitSeconds = 15 * 60;
 static const double kHeadphonesSleepSeconds = 30;
 static const double kStreamSettleSeconds = 2.5;
+static const double kStreamSettleAfterLinkSeconds = 5.5;
 static const double kPausedAfterSilenceSeconds = 3;
 static const double kButtonGraceSeconds = 3;
 NSString *const VirtualDeviceUID = @kBBDeviceUID;
@@ -2545,7 +2546,9 @@ static int CalibratedLatency(A2DPOutputDelay profile) {
 }
 
 - (BOOL)streamSettled {
-    return _state == SourceStateStreaming && BBTicksToSeconds(mach_absolute_time() - _streamingSinceTicks) >= kStreamSettleSeconds;
+    uint64_t now = mach_absolute_time();
+    return _state == SourceStateStreaming && BBTicksToSeconds(now - _streamingSinceTicks) >= kStreamSettleSeconds &&
+           BBTicksToSeconds(now - _linkTicks) >= kStreamSettleAfterLinkSeconds;
 }
 
 - (MediaStreamerBlockStats)writeBlockStats {

@@ -882,6 +882,32 @@ static void TestSettledStream(void) {
     }
 }
 
+static void TestSettledConnect(void) {
+    printf("stutter counts once the headphones' pause after a connect is over\n");
+    const double firstPause = 3.89, lastPause = 4.27, appReadsEvery = 1, settleAfterStart = 2.5;
+    const struct { const char *name; double start; } connects[] = {
+        { "early connect", 0.79 }, { "full wait", 1.96 }, { "headphones answered late", 2.53 }, { "START long after the link", 60 },
+    };
+    OfflineSession *session = [OfflineSession new];
+    [session setValue:@(kStreaming) forKey:@"state"];
+    for (size_t i = 0; i < sizeof connects / sizeof connects[0]; i++) {
+        double start = connects[i].start;
+        BOOL (^settled)(double) = ^BOOL(double sinceLink) {
+            uint64_t now = mach_absolute_time();
+            [session setValue:@(now - BBSecondsToTicks(sinceLink)) forKey:@"linkTicks"];
+            [session setValue:@(now - BBSecondsToTicks(sinceLink - start)) forKey:@"streamingSinceTicks"];
+            return session.streamSettled;
+        };
+        BOOL pauseCounts = NO;
+        for (double pause = firstPause; start < firstPause && pause <= lastPause + 0.001; pause += 0.02) {
+            pauseCounts = pauseCounts || settled(pause) || settled(pause + appReadsEvery);
+        }
+        BOOL afterStart = settled(start + settleAfterStart - 0.1);
+        BOOL later = settled(MAX(6, start + settleAfterStart + 0.1));
+        Check(!pauseCounts && !afterStart && later, @"%s: the pause 3.89 to 4.27 s after the link doesn't count, a later stutter does", connects[i].name);
+    }
+}
+
 int main(void) {
     @autoreleasepool {
         TestSuspendAfterChoice();
@@ -900,6 +926,7 @@ int main(void) {
         TestPlaybackStatus();
         TestButtons();
         TestSettledStream();
+        TestSettledConnect();
         printf("%s: %d failure%s\n", gFailures ? "FAILED" : "ALL PASSED", gFailures, gFailures == 1 ? "" : "s");
     }
     return gFailures ? 1 : 0;
