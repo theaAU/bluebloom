@@ -1,5 +1,6 @@
 #import "MediaStreamer.h"
 #import "BBLog.h"
+#import "SendPacer.h"
 #import "SystemAudio.h"
 #import <AudioToolbox/AudioWorkInterval.h>
 #include <mach/mach.h>
@@ -66,30 +67,6 @@ static const double kCaptureJitterSeconds = 0.012;
 // The same with the virtual device: one fetch interval (20 ms, SystemAudio kPollIntervalNs) plus the fetch timer's 2 ms leeway
 static const double kVirtualDeviceJitterSeconds = 0.022;
 static const double kLowLatencyJitterSeconds = 0.011;
-// Live capture send pacing (token bucket, in frames). Core Audio may hand over 50-85 ms of sound at once (IO buffers of
-// 2400/4096/4800 frames); encoding and writing it as fast as the socket takes it pours it into the headphones within a few
-// ms, eats their 40-75 ms jitter buffer and shows up as "buffer full". Instead encode at most a little faster than real
-// time while the queue holds no more than one chunk (kPaceRate, also absorbs clock drift), a little faster again while it
-// holds more (kPaceCatchUpRate), and let at most kPaceBurstPackets packets' worth out back to back.
-// Catch-up is capped at 1.15x on purpose. Headphone DACs play at 1.0x from a jitter buffer of about 170 ms (Sony
-// WH-1000XM4): a backlog sent at 2x after congestion (AirDrop ending, adaptive bitrate stepping down) overflows that buffer
-// and the headphone DSP audibly time-compresses it. It also congests a throttled link again: with AirDrop the link carries
-// about 610 kbps, and LDAC stepped down to 492 kbps sent at 2x needs 984 kbps (330 kbps needs 660). At 1.15x the stepped-down
-// tier still fits (492 * 1.15 = 566 kbps), and a backlog drains at 0.15 s per second
-static const double kPaceRate = 1.05;
-static const double kPaceCatchUpRate = 1.15;
-static const double kPaceBurstPackets = 1.25;
-// Longest stretch between two pumps credited to the budget. Only up to one burst (paceMaxBurst:) of it counts when the last
-// pump stopped for any reason but the budget (the source was short of sound, the socket was busy): idle time never adds up to
-// a burst. When the last pump stopped only because the budget ran out while sound waited, all of it counts: the thread asked to
-// run again within a few ms and got the CPU late (macOS Game Mode, 2026-12-20: wakeups about 25 ms apart, and with aptX
-// Adaptive Low latency the 12.5 ms burst cap held streaming to about half real time while the capture queue threw the rest
-// away). That sound is what the headphones are missing, so it goes out at once, at most this much of it
-static const double kPaceMaxStepSeconds = 0.05;
-// When a packet waits for the one-packet send buffer while the pacing budget still owes sound, the pump waits this long for
-// the buffer to empty instead of going back to sleep: a thread that gets the CPU late would otherwise send one packet per
-// wakeup. Not while a block is going on (the link stopped taking packets): then the pump returns at once
-static const int kSendWaitMilliseconds = 3;
 // Adaptive bitrate runs on the wall clock (A2DPEncoder tickAdaptiveBitrate:queueDepth:), ticked on every pump, also while the
 // media channel is blocked and nothing is encoded. A longer gap between two pumps is credited only up to this much
 static const double kAbrMaxStepSeconds = 0.25;
@@ -224,10 +201,7 @@ static void *MediaThreadMain(void *context) {
     BOOL _eventDriven;              // the virtual device announces new sound (dataHandler): sleep between arrivals
     BOOL _dataArrived;              // _lock: set by the data handler, cleared by the media thread before each pump
     double _captureJitterSeconds;
-    // Live capture send pacing: frames that may still be encoded now, and when it was last refilled
-    double _paceBudgetFrames;
-    uint64_t _lastPaceTicks;
-    BOOL _paceLimited;              // the last pump stopped only because the pacing budget ran out while sound waited
+    SendPacer _pacer;
     // Media thread scheduling, _lock: whether it joined its audio work interval, and per stats window the work cycles that
     // could not start and the longest it woke after the time it asked for (the deadline it slept to, or the data handler's
     // signal, whichever came first)
@@ -623,10 +597,7 @@ static void *MediaThreadMain(void *context) {
     if (_failed || _pending.count > 0 || _framesPerPacket <= 0) return 0;
     size_t perCall = _encoder.framesPerCall;
     if ((size_t)[_source availableFrames] < perCall) return kIdleWaitSeconds;
-    double missing = (double)perCall - _paceBudgetFrames;
-    if (missing <= 0) return 0;
-    // Refilled at no less than kPaceRate: at the wake-up the budget is there
-    return MIN(missing / (_rate * kPaceRate), kIdleWaitSeconds);
+    return MIN(SendPacerSecondsUntilAllowed(&_pacer, perCall, _rate), kIdleWaitSeconds);
 }
 
 // On the media thread with _lock held: hand the handler calls queued during the pump to the main queue, never calling out
@@ -726,37 +697,16 @@ static void *MediaThreadMain(void *context) {
     return baseline;
 }
 
-// Largest pacing budget (frames): a little over one packet, and never less than one encode call. Before the encoder's first
-// packet its packet size is unknown, so one encode call stands in for it
-- (double)paceMaxBurst:(size_t)perCall {
-    double packet = _framesPerPacket > 0 ? _framesPerPacket : (double)perCall;
-    return MAX(packet * kPaceBurstPackets, (double)perCall);
-}
-
-// Stream (re)start or new encoder: the first packet may go out at once, pacing starts from it
 - (void)resetPacing {
-    _lastPaceTicks = mach_absolute_time();
-    _paceBudgetFrames = [self paceMaxBurst:_encoder.framesPerCall];
-    _paceLimited = NO;
+    uint64_t now = mach_absolute_time();
+    SendPacerReset(&_pacer, now, _encoder.framesPerCall, _framesPerPacket);
 }
 
 - (void)refillPaceBudget:(size_t)perCall {
     uint64_t now = mach_absolute_time();
-    double dt = now > _lastPaceTicks ? MIN(BBTicksToSeconds(now - _lastPaceTicks), kPaceMaxStepSeconds) : 0;
-    _lastPaceTicks = now;
     double available = (double)[_source availableFrames];
-    double factor = available <= [self captureBaselineFrames] ? kPaceRate : kPaceCatchUpRate;
-    double credit = dt * _rate * factor;
-    // Capped at one burst also while the source is short of data or the socket is blocked: idle time never adds up to a burst.
-    // Time lost while sound waited for a late wakeup is credited in full (kPaceMaxStepSeconds)
-    double cap = _paceLimited ? MAX([self paceMaxBurst:perCall], credit) : [self paceMaxBurst:perCall];
-    _paceBudgetFrames = MIN(_paceBudgetFrames + credit, cap);
-}
-
-// Until the encoder has put out its first packet its packet size is unknown: let it run to that packet unpaced (at most one
-// packet's worth of frames)
-- (BOOL)paceAllows:(size_t)perCall {
-    return _framesPerPacket <= 0 || _paceBudgetFrames >= (double)perCall;
+    double baseline = [self captureBaselineFrames];
+    SendPacerRefill(&_pacer, now, available, baseline, _rate, perCall, _framesPerPacket);
 }
 
 - (void)pump {
@@ -764,7 +714,6 @@ static void *MediaThreadMain(void *context) {
     size_t perCall = _encoder.framesPerCall;
     if (_capture) {
         [self refillPaceBudget:perCall];
-        _paceLimited = NO;
     } else {
         if (!_lateSettled && elapsed >= _depthWarmupUntil) {
             // Headphones fill their buffer before they start playing, which holds the first writes back, and a file is not
@@ -793,10 +742,10 @@ static void *MediaThreadMain(void *context) {
     while (!_failed) {
         if (_pending.count == 0) {
             BOOL sourceReady = _capture && [_source availableFrames] >= perCall;
-            BOOL due = _capture ? sourceReady && [self paceAllows:perCall]
+            BOOL due = _capture ? sourceReady && SendPacerAllows(&_pacer, perCall, _framesPerPacket)
                                 : (double)(_framesConsumed + perCall) <= [self dueFrames:elapsed];
             if (!due) {
-                _paceLimited = sourceReady;
+                SendPacerStopped(&_pacer, sourceReady);
                 break;
             }
             if (_sourceEnded) {
@@ -804,11 +753,14 @@ static void *MediaThreadMain(void *context) {
                 return;
             }
             if (![self encodeNext:elapsed]) break;
-            if (_capture) _paceBudgetFrames = MAX(0, _paceBudgetFrames - (double)perCall);
+            if (_capture) SendPacerConsume(&_pacer, perCall);
             if (_pending.count == 0) continue;  // encoder is still accumulating frames
         }
         NSData *packet = _pending.firstObject;
-        if (!SendBufferEmpty(_socket.fd) && ![self waitForSendBuffer:perCall]) {
+        int fd = _socket.fd;
+        if (!SendBufferEmpty(fd) &&
+            !(_capture && _blockStartTime < 0 &&
+              SendPacerWaitForSendBuffer(&_pacer, fd, _pending.count > 1, perCall, _framesPerPacket))) {
             [self noteBlocked:elapsed];
             [self checkStall:elapsed];
             break;
@@ -870,14 +822,6 @@ static void *MediaThreadMain(void *context) {
         _kbpsBytes = _bytes;
     }
     if (elapsed - _lastStatsTime >= (_capture ? 10 : 2)) [self logStats:elapsed];
-}
-
-// Live capture, a packet waiting and the send buffer still busy: when the pacing budget owes more sound than that packet and
-// no block is going on, wait for the buffer to empty (at most kSendWaitMilliseconds). YES when it emptied
-- (BOOL)waitForSendBuffer:(size_t)perCall {
-    if (!_capture || _blockStartTime >= 0 || !(_pending.count > 1 || [self paceAllows:perCall])) return NO;
-    struct pollfd p = { .fd = _socket.fd, .events = POLLOUT };
-    return poll(&p, 1, kSendWaitMilliseconds) > 0 && (p.revents & POLLOUT);
 }
 
 - (void)checkStall:(double)elapsed {
