@@ -107,6 +107,15 @@ enum Snapshot {
         model.loadPreview(status: .failed, configuration: nil, battery: -1, history: [], driver: .current)
         render(MenuContentView(), model: model, name: "\(language)-menu-failed", directory: directory)
 
+        model.settings.activeDevice = devices[0].address
+        model.settings.autoSwitchOutput = false
+        for (scene, waiting) in [("output", false), ("output-waiting", true)] {
+            model.loadPreview(status: .streaming, configuration: aptx, battery: 35, history: history.map { $0 * 0.39 }, driver: .current,
+                              output: output, outputPressWaiting: waiting)
+            render(MenuContentView(), model: model, name: "\(language)-menu-\(scene)", directory: directory)
+        }
+        model.settings.autoSwitchOutput = true
+
         // Settings panes
         model.settings.activeDevice = devices[0].address
         model.loadPreview(status: .streaming, configuration: aptx, battery: 35, history: history, driver: .current)

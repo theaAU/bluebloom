@@ -276,6 +276,12 @@
     return _session && !_session.ending;
 }
 
+- (BOOL)isAttempting {
+    if (_status == LinkStatusSystem) return NO;
+    BOOL connecting = _sessionStatus == LinkStatusConnecting || _sessionStatus == LinkStatusWaitingHeadset;
+    return _connectRequested || (_session && connecting);
+}
+
 - (double)headsetDelayMs {
     return _session.headsetDelayMs;
 }

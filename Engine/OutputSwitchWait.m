@@ -38,9 +38,18 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
            fabs(frames * 1000 / rate - milliseconds) < kDelayToleranceMs;
 }
 
+static BOOL OutputChosenSince(AudioObjectID output) {
+    return DefaultOutput() != output && IsAlive(output);
+}
+
+@interface OutputSwitchWait ()
+- (void)beginWhileWanted:(BOOL (^)(void))wanted perform:(dispatch_block_t)perform dropped:(nullable dispatch_block_t)dropped;
+@end
+
 @implementation OutputSwitchWait {
     BOOL (^_wanted)(void);
     dispatch_block_t _perform;
+    dispatch_block_t _dropped;
     AudioObjectID _device;
     AudioObjectID _previousOutput;
     AudioObjectPropertyListenerBlock _listener;
@@ -50,6 +59,10 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
 }
 
 - (void)beginWhileWanted:(BOOL (^)(void))wanted perform:(dispatch_block_t)perform {
+    [self beginWhileWanted:wanted perform:perform dropped:nil];
+}
+
+- (void)beginWhileWanted:(BOOL (^)(void))wanted perform:(dispatch_block_t)perform dropped:(dispatch_block_t)dropped {
     [self cancel];
     int asked = VirtualDeviceKeepAlive.askedOutputLatencyMs;
     AudioObjectID device = asked ? VirtualDeviceKeepAlive.device : kAudioObjectUnknown;
@@ -60,6 +73,7 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
     }
     _wanted = [wanted copy];
     _perform = [perform copy];
+    _dropped = [dropped copy];
     _device = device;
     _previousOutput = DefaultOutput();
     _beganTicks = mach_absolute_time();
@@ -96,13 +110,18 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
 }
 
 - (void)finishAt:(uint64_t)now outcome:(NSString *)outcome {
-    AudioObjectID output = DefaultOutput();
-    BOOL outputChosen = output != _previousOutput && IsAlive(_previousOutput);
+    BOOL outputChosen = OutputChosenSince(_previousOutput);
     BOOL (^wanted)(void) = _wanted;
     dispatch_block_t perform = _perform;
+    dispatch_block_t dropped = _dropped;
     double waitedMs = BBTicksToSeconds(now - _beganTicks) * 1000;
     [self cancel];
-    if (outputChosen || !wanted()) return;
+    if (outputChosen) {
+        BBLog(@"Sound output switch dropped after %.0f ms: the default output changed during the wait", waitedMs);
+        if (dropped) dropped();
+        return;
+    }
+    if (!wanted()) return;
     BBLog(@"Sound output switch waited %.0f ms for the requested delay (%@)", waitedMs, outcome);
     perform();
 }
@@ -114,10 +133,84 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
     _timer = nil;
     _wanted = nil;
     _perform = nil;
+    _dropped = nil;
 }
 
 - (void)dealloc {
     [self cancel];
+}
+
+@end
+
+@implementation OutputSwitchPress {
+    OutputSwitchWait *_wait;
+    BOOL (^_wanted)(void);
+    dispatch_block_t _perform;
+    AudioObjectID _output;
+    BOOL _connected;
+}
+
+- (instancetype)initWithWait:(OutputSwitchWait *)wait {
+    if ((self = [super init])) _wait = wait;
+    return self;
+}
+
+- (BOOL)isWaiting {
+    return _perform != nil;
+}
+
+- (void)pressWhileConnected:(BOOL)connected attempting:(BOOL)attempting wanted:(BOOL (^)(void))wanted perform:(dispatch_block_t)perform {
+    if (_perform) return;
+    [_wait cancel];
+    if (!connected && !attempting) {
+        perform();
+        return;
+    }
+    _output = DefaultOutput();
+    _wanted = [wanted copy];
+    [self setPerform:perform];
+    if (connected && wanted()) [self beginWait];
+}
+
+- (BOOL)linkReportedConnected:(BOOL)connected attempting:(BOOL)attempting {
+    BOOL wasConnected = _connected;
+    _connected = connected;
+    if (!_perform || (connected && wasConnected)) return NO;
+    if (!connected) {
+        [_wait cancel];
+        if (!attempting) [self forget];
+        return NO;
+    }
+    if (OutputChosenSince(_output)) {
+        BBLog(@"Sound output switch dropped: the default output changed while the headphones were connecting");
+        [self forget];
+        return NO;
+    }
+    [self beginWait];
+    return YES;
+}
+
+- (void)forget {
+    if (!_perform) return;
+    [_wait cancel];
+    _wanted = nil;
+    [self setPerform:nil];
+}
+
+- (void)beginWait {
+    __weak typeof(self) weakSelf = self;
+    [_wait beginWhileWanted:_wanted perform:^{ [weakSelf performSwitch]; } dropped:^{ [weakSelf forget]; }];
+}
+
+- (void)performSwitch {
+    dispatch_block_t perform = _perform;
+    [self forget];
+    if (perform) perform();
+}
+
+- (void)setPerform:(dispatch_block_t)perform {
+    _perform = [perform copy];
+    if (_waitingChanged) _waitingChanged();
 }
 
 @end

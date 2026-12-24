@@ -185,7 +185,8 @@ struct SetupCard: View {
                             Button(step.button, action: action)
                                 .controlSize(.small)
                                 .disabled((model.installingDriver && step.id == "driver")
-                                          || (model.installingAwdlHelper && step.id == "awdlHelper"))
+                                          || (model.installingAwdlHelper && step.id == "awdlHelper")
+                                          || (model.outputPressWaiting && step.id == "output"))
                         }
                     }
                 }
@@ -912,6 +913,7 @@ struct OutputRow: View {
                 if !model.blueBloomIsOutput {
                     Button("Use Blue Bloom") { model.useBlueBloomOutput() }
                         .controlSize(.small)
+                        .disabled(model.outputPressWaiting)
                 }
             }
             .padding(.horizontal, 4)

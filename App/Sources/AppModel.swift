@@ -62,6 +62,7 @@ final class AppModel {
     private(set) var virtualDeviceReady = false
     private(set) var blueBloomIsOutput = false
     private(set) var outputName: String?
+    private(set) var outputPressWaiting = false
     private(set) var installingDriver = false
     private(set) var installingAwdlHelper = false
     // Why the uninstall didn't finish (usually the administrator password prompt was cancelled); Settings shows an alert from it
@@ -154,7 +155,8 @@ final class AppModel {
     @ObservationIgnored private let batteryPublisher = BatteryPublisher()
     @ObservationIgnored private var linkDownSince: Date?
     @ObservationIgnored private var switchedOutput = false
-    @ObservationIgnored private let outputSwitchWait = OutputSwitchWait()
+    @ObservationIgnored private let outputSwitchWait: OutputSwitchWait
+    @ObservationIgnored private let outputPress: OutputSwitchPress
     // Captured audio thrown away in this session (diagnostics)
     @ObservationIgnored private(set) var droppedSeconds: Double = 0
     @ObservationIgnored private var returnTimer: Timer?
@@ -179,7 +181,16 @@ final class AppModel {
     private var autoConnect: Bool { BBExperiments.shared.autoConnect }
 
     init() {
+        let wait = OutputSwitchWait()
+        outputSwitchWait = wait
+        outputPress = OutputSwitchPress(wait: wait)
         if Snapshot.isActive { return }
+        outputPress.waitingChanged = { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.outputPressWaiting = self.outputPress.isWaiting
+            }
+        }
         LogFile.start()
         BBLogMessage("Blue Bloom \(Self.versionDescription) started on macOS \(Self.osVersion) (\(Self.osBuild)), \(Self.macModel)")
         // The driver publishes the virtual device only while Blue Bloom runs (GitHub issue #3); it appears shortly after the first
@@ -393,6 +404,7 @@ final class AppModel {
     // the callback only clears the controller it stopped, so a controller created during the stop isn't dropped
     func stopController(then next: (() -> Void)? = nil) {
         outputSwitchWait.cancel()
+        outputPress.forget()
         guard let controller else {
             next?()
             return
@@ -460,7 +472,8 @@ final class AppModel {
         // -1 when the engine has no battery level (HFP not held by Blue Bloom, session reconnecting); the UI then uses the one recorded by the system
         self.battery = battery
         refreshSessionInfo()
-        updateOutputRouting(previous: previous)
+        let pressTaken = outputPress.linkReported(connected: isConnected, attempting: controller?.isAttempting == true)
+        updateOutputRouting(previous: previous, pressTaken: pressTaken)
         updateAwdlSuppression()
         publishBattery()
     }
@@ -685,14 +698,14 @@ final class AppModel {
 
     // On connecting (streaming starts or idle suspend) switch the output to Blue Bloom, only this once; if the user changes it manually afterwards, don't take it back;
     // when disconnected for more than 3 s (headphones off, out of range) or handed to macOS, restore the previous output so there is still sound
-    private func updateOutputRouting(previous: LinkStatus? = nil) {
-        if !settings.autoSwitchOutput || !isConnected { outputSwitchWait.cancel() }
+    private func updateOutputRouting(previous: LinkStatus? = nil, pressTaken: Bool = false) {
+        if !isConnected || (!settings.autoSwitchOutput && !outputPress.isWaiting) { outputSwitchWait.cancel() }
         guard settings.autoSwitchOutput else { return }
         let connected = isConnected
         if connected {
             linkDownSince = nil
             let wasConnected = previous == .streaming || previous == .idle
-            if let previous, !wasConnected, previous != status, !AudioOutput.isBlueBloomDefault {
+            if let previous, !wasConnected, previous != status, !pressTaken, !AudioOutput.isBlueBloomDefault {
                 switchOutputWhenDelayIsVisible()
             }
             return
@@ -711,14 +724,18 @@ final class AppModel {
         outputSwitchWait.begin(whileWanted: { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return false }
-                return self.settings.autoSwitchOutput && self.isConnected && self.controller?.isSessionActive == true
+                return self.settings.autoSwitchOutput && self.canStreamOutput
             }
         }, perform: { [weak self] in
-            MainActor.assumeIsolated {
-                AudioOutput.switchToBlueBloom()
-                self?.switchedOutput = true
-            }
+            MainActor.assumeIsolated { self?.switchOutput() }
         })
+    }
+
+    private var canStreamOutput: Bool { isConnected && controller?.isSessionActive == true }
+
+    private func switchOutput() {
+        AudioOutput.switchToBlueBloom()
+        switchedOutput = true
     }
 
     // Only restore an output Blue Bloom switched itself; leave one the user picked manually alone, except when Blue Bloom quits or is
@@ -749,10 +766,14 @@ final class AppModel {
     }
 
     func useBlueBloomOutput() {
-        outputSwitchWait.cancel()
-        AudioOutput.switchToBlueBloom()
-        switchedOutput = true
-        refreshSystemState()
+        outputPress.press(connected: isConnected, attempting: controller?.isAttempting == true, wanted: { [weak self] in
+            MainActor.assumeIsolated { self?.canStreamOutput ?? false }
+        }, perform: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.switchOutput()
+                self?.refreshSystemState()
+            }
+        })
     }
 
     // MARK: User actions
@@ -1125,7 +1146,8 @@ final class AppModel {
     // UI state in snapshot mode
     func loadPreview(status: LinkStatus, configuration: CodecConfiguration?, battery: Int, history: [Double], driver: DriverState,
                      fallback: (CodecID, CodecFallbackReason)? = nil, output: String = "Blue Bloom",
-                     remoteControlBlocked: Bool = false, wifiOn24GHz: Bool = false, coexistence: Bool = false) {
+                     remoteControlBlocked: Bool = false, wifiOn24GHz: Bool = false, coexistence: Bool = false, outputPressWaiting: Bool = false) {
+        self.outputPressWaiting = outputPressWaiting
         self.remoteControlBlocked = remoteControlBlocked
         self.wifiOn24GHz = wifiOn24GHz
         bleHIDCoexistence = coexistence

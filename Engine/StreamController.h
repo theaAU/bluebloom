@@ -56,6 +56,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) SourceTakeover takeover;
 - (void)braceFor:(double)seconds;
 @property (nonatomic, readonly, getter=isSessionActive) BOOL sessionActive;
+@property (nonatomic, readonly, getter=isAttempting) BOOL attempting;
 @property (nonatomic, readonly) double headsetDelayMs;
 @property (nonatomic, readonly, nullable) NSUUID *deviceIdentifier;
 

@@ -1,5 +1,6 @@
 #import "BBLog.h"
 #import "OutputSwitchWait.h"
+#import "StreamController.h"
 #import "VirtualDeviceKeepAlive.h"
 #import "VirtualDeviceProtocol.h"
 #import <CoreAudio/CoreAudio.h>
@@ -15,7 +16,7 @@ static AudioObjectID defaultOutput = kSpeakers;
 static NSMutableArray<AudioObjectPropertyListenerBlock> *listeners;
 static unsigned registrations, switches;
 static uint64_t switchedAt;
-static NSMutableArray<NSString *> *waitLines;
+static NSMutableArray<NSString *> *waitLines, *dropLines;
 
 OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPropertyAddress *address,
                                      UInt32 size, const void *qualifier, UInt32 *bytes, void *data) {
@@ -104,6 +105,7 @@ static void Request(int milliseconds) {
 static uint64_t Begin(OutputSwitchWait *wait, BOOL (^wanted)(void)) {
     switches = registrations = 0;
     [waitLines removeAllObjects];
+    [dropLines removeAllObjects];
     uint64_t now = mach_absolute_time();
     [wait beginWhileWanted:wanted perform:^{
         switches++;
@@ -146,12 +148,194 @@ static void WaitForNotice(OutputSwitchWait *wait, int from, int request, int to)
     CheckFinishedOnce();
 }
 
+typedef NS_ENUM(NSInteger, Link) { kDown, kAttempting, kConnected };
+
+static BOOL Report(OutputSwitchPress *press, Link link) {
+    return [press linkReportedConnected:link == kConnected attempting:link == kAttempting];
+}
+
+static void Press(OutputSwitchPress *press, Link link, BOOL (^wanted)(void)) {
+    switches = registrations = 0;
+    [waitLines removeAllObjects];
+    [dropLines removeAllObjects];
+    __weak OutputSwitchPress *weakPress = press;
+    [press pressWhileConnected:link == kConnected attempting:link == kAttempting wanted:wanted perform:^{
+        CHECK(!weakPress.waiting);
+        switches++;
+        switchedAt = mach_absolute_time();
+    }];
+}
+
+static OutputSwitchPress *PressDuring(OutputSwitchWait *wait, Link link) {
+    OutputSwitchPress *press = [[OutputSwitchPress alloc] initWithWait:wait];
+    Report(press, link);
+    Press(press, link, Always);
+    return press;
+}
+
+static void SettleAt(int milliseconds) {
+    processDelayMs = milliseconds;
+    Request(milliseconds);
+    Run(0.6);
+}
+
+static void CheckPressSwitchesAtOnce(OutputSwitchWait *wait) {
+    for (NSNumber *link in @[@(kDown), @(kConnected)]) {
+        OutputSwitchPress *press = PressDuring(wait, link.integerValue);
+        CHECK(switches == 1 && registrations == 0 && !press.waiting);
+        Report(press, kAttempting);
+        CHECK(!Report(press, kConnected));
+        CHECK(switches == 1);
+    }
+}
+
+static void CheckPressWaitsForConnection(OutputSwitchWait *wait) {
+    OutputSwitchPress *press = PressDuring(wait, kAttempting);
+    CHECK(press.waiting && switches == 0 && registrations == 0);
+    CHECK(Report(press, kConnected));
+    CHECK(switches == 1 && registrations == 0 && !press.waiting);
+
+    press = PressDuring(wait, kAttempting);
+    Press(press, kAttempting, Always);
+    Report(press, kAttempting);
+    Request(117);
+    CHECK(Report(press, kConnected));
+    CHECK(press.waiting && switches == 0 && listeners.count == 1);
+    CHECK(!Report(press, kConnected));
+    Press(press, kConnected, Always);
+    CHECK(registrations == 0);
+    registrations = 1;
+    Notice(117);
+    CHECK(RunUntilSwitched());
+    CheckFinishedOnce();
+    CHECK(!press.waiting);
+}
+
+static void CheckPressForgotten(OutputSwitchWait *wait) {
+    OutputSwitchPress *press = PressDuring(wait, kAttempting);
+    Report(press, kDown);
+    CHECK(!press.waiting);
+    Report(press, kAttempting);
+    CHECK(!Report(press, kConnected) && switches == 0);
+
+    press = [[OutputSwitchPress alloc] initWithWait:wait];
+    __block unsigned changes = 0;
+    press.waitingChanged = ^{ changes++; };
+    Press(press, kAttempting, Always);
+    CHECK(press.waiting && changes == 1);
+    [press forget];
+    CHECK(!press.waiting && changes == 2);
+    CHECK(!Report(press, kConnected) && switches == 0);
+
+    Request(117);
+    press = PressDuring(wait, kConnected);
+    CHECK(press.waiting && listeners.count == 1);
+    [press forget];
+    CHECK(!press.waiting);
+    CheckNever();
+    SettleAt(87);
+}
+
+static void CheckPressYieldsToChosenOutput(OutputSwitchWait *wait) {
+    OutputSwitchPress *press = PressDuring(wait, kAttempting);
+    defaultOutput = kDisplay;
+    CHECK(!Report(press, kConnected));
+    CHECK(!press.waiting && switches == 0 && dropLines.count == 1);
+    defaultOutput = kSpeakers;
+
+    press = PressDuring(wait, kAttempting);
+    defaultOutput = kDisplay;
+    speakersAlive = NO;
+    CHECK(Report(press, kConnected));
+    CHECK(switches == 1 && dropLines.count == 0);
+    defaultOutput = kSpeakers;
+    speakersAlive = YES;
+
+    Request(117);
+    press = PressDuring(wait, kConnected);
+    CHECK(press.waiting && listeners.count == 1);
+    defaultOutput = kDisplay;
+    Notice(117);
+    Run(0.3);
+    CHECK(!press.waiting && dropLines.count == 1);
+    CheckNever();
+    defaultOutput = kSpeakers;
+}
+
+static void CheckPressTakesOverAutomaticWait(OutputSwitchWait *wait) {
+    __block unsigned automatic = 0;
+    processDelayMs = 87;
+    Request(117);
+    [wait beginWhileWanted:Always perform:^{ automatic++; }];
+    OutputSwitchPress *press = PressDuring(wait, kConnected);
+    CHECK(press.waiting);
+    Notice(117);
+    CHECK(RunUntilSwitched());
+    CheckFinishedOnce();
+    CHECK(automatic == 0);
+}
+
+static void CheckPressOutlastsReconnect(OutputSwitchWait *wait) {
+    __block BOOL sessionActive = NO;
+    processDelayMs = 87;
+    Request(117);
+    OutputSwitchPress *press = [[OutputSwitchPress alloc] initWithWait:wait];
+    Report(press, kConnected);
+    Press(press, kConnected, ^BOOL { return sessionActive; });
+    CHECK(press.waiting && registrations == 0);
+    sessionActive = YES;
+    Report(press, kAttempting);
+    CHECK(Report(press, kConnected) && listeners.count == 1);
+    sessionActive = NO;
+    Notice(117);
+    Run(0.3);
+    CHECK(press.waiting && switches == 0 && listeners.count == 0);
+    sessionActive = YES;
+    Report(press, kAttempting);
+    processDelayMs = 87;
+    CHECK(Report(press, kConnected) && listeners.count == 1);
+    Report(press, kAttempting);
+    CHECK(press.waiting && listeners.count == 0);
+    SettleAt(117);
+    CHECK(Report(press, kConnected));
+    CHECK(switches == 1 && !press.waiting);
+}
+
+@interface StreamController (Session)
+- (void)session:(NSUInteger)generation reported:(LinkStatus)status rate:(double)rate battery:(int)battery;
+@end
+
+static void CheckAttempting(void) {
+    StreamController *controller = [[StreamController alloc] initWithDevice:(IOBluetoothDevice *)[NSObject new] virtualDevice:YES];
+    CHECK(!controller.attempting);
+    [controller setValue:[NSObject new] forKey:@"_session"];
+    for (NSNumber *status in @[@(LinkStatusConnecting), @(LinkStatusWaitingHeadset), @(LinkStatusWaitingHeadset)]) {
+        [controller session:0 reported:status.integerValue rate:0 battery:-1];
+        CHECK(controller.attempting);
+    }
+    [controller setValue:@(LinkStatusWaitingHeadset) forKey:@"_outcome"];
+    [controller session:0 reported:LinkStatusStandby rate:0 battery:-1];
+    CHECK(controller.status == LinkStatusWaitingHeadset && !controller.attempting);
+    [controller setValue:@YES forKey:@"_connectRequested"];
+    CHECK(controller.attempting);
+    [controller setValue:@NO forKey:@"_connectRequested"];
+    for (NSNumber *status in @[@(LinkStatusStreaming), @(LinkStatusIdle)]) {
+        [controller session:0 reported:status.integerValue rate:0 battery:-1];
+        CHECK(!controller.attempting);
+    }
+    [controller session:0 reported:LinkStatusConnecting rate:0 battery:-1];
+    [controller setValue:nil forKey:@"_session"];
+    CHECK(!controller.attempting);
+}
+
 int main(void) {
     @autoreleasepool {
         listeners = [NSMutableArray array];
         waitLines = [NSMutableArray array];
+        dropLines = [NSMutableArray array];
         BBLogSetSink(^(NSString *line) {
             if ([line containsString:@"switch waited"]) [waitLines addObject:line];
+            if ([line containsString:@"switch dropped"]) [dropLines addObject:line];
         });
         OutputSwitchWait *wait = [OutputSwitchWait new];
 
@@ -202,6 +386,7 @@ int main(void) {
         Notice(117);
         Run(0.3);
         CheckNever();
+        CHECK(dropLines.count == 0);
 
         processDelayMs = 87;
         Begin(wait, Always);
@@ -209,6 +394,7 @@ int main(void) {
         Notice(117);
         Run(0.3);
         CheckNever();
+        CHECK(waitLines.count == 0 && dropLines.count == 1);
         defaultOutput = kSpeakers;
 
         processDelayMs = 87;
@@ -218,6 +404,7 @@ int main(void) {
         Notice(117);
         CHECK(RunUntilSwitched());
         CheckFinishedOnce();
+        CHECK(dropLines.count == 0);
         defaultOutput = kSpeakers;
         speakersAlive = YES;
 
@@ -235,6 +422,16 @@ int main(void) {
             CHECK(listeners.count == 1);
         }
         CheckNever();
+
+        SettleAt(87);
+        CheckPressSwitchesAtOnce(wait);
+        CheckPressWaitsForConnection(wait);
+        SettleAt(87);
+        CheckPressForgotten(wait);
+        CheckPressYieldsToChosenOutput(wait);
+        CheckPressTakesOverAutomaticWait(wait);
+        CheckPressOutlastsReconnect(wait);
+        CheckAttempting();
 
         published = NO;
         CheckImmediate(wait);
