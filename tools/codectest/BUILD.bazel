@@ -58,6 +58,19 @@ cc_test(
     deps = [":output_switch_wait_lib"],
 )
 
+objc_library(
+    name = "waiting_teardown_lib",
+    testonly = True,
+    srcs = ["waiting_teardown.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "waiting_teardown",
+    size = "small",
+    deps = [":waiting_teardown_lib"],
+)
+
 # libldacdec (MIT, see ldacdec/LICENSE, ldacdec/VERSION): open-source LDAC decoder, used only to verify our bitstream
 cc_library(
     name = "ldacdec",

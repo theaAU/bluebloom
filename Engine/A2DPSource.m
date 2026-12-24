@@ -385,6 +385,7 @@ static int ConfirmOutputDelay(DelayEvidence *evidence, double milliseconds, uint
 
     BOOL _stopping;
     BOOL _tornDown;
+    BOOL _touchedLink;
     int _exitCode;
 }
 
@@ -660,14 +661,14 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             _systemLinkTicks = 0;
             _systemAudioReadyTicks = 0;
             _systemWaitPaged = shouldPage;
-            if (shouldPage) [_raceSessions[0] connectDevice:_uuid];
+            if (shouldPage) [self requestConnection];
             NSUInteger generation = ++_systemWaitGeneration;
             [self waitForSystemConnection:generation];
             return;
         }
     }
     if (pageDelay == 0) {
-        [_raceSessions[0] connectDevice:_uuid];
+        [self requestConnection];
         return;
     }
     NSUInteger round = _round;
@@ -677,8 +678,18 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         if (!strongSelf || strongSelf->_stopping || strongSelf->_round != round || strongSelf->_state != SourceStateConnecting) return;
         // If the headphones came back by themselves, a connection request would only add bluetoothd's own round of connections
         if (strongSelf->_device.isConnected) return;
-        [strongSelf->_raceSessions[0] connectDevice:strongSelf->_uuid];
+        [strongSelf requestConnection];
     });
+}
+
+- (void)requestConnection {
+    _touchedLink = YES;
+    [_raceSessions[0] connectDevice:_uuid];
+}
+
+- (void)forceDisconnect {
+    _touchedLink = YES;
+    [_raceSessions[0] cancelConnection:_uuid];
 }
 
 // See kTakeoverMaxWaitSeconds. A link that goes down meanwhile falls back to paging (startRoundAfterDisconnect).
@@ -727,7 +738,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 
 - (void)forceSystemOffLink:(NSUInteger)generation {
     _takeoverTicks = mach_absolute_time();
-    [_raceSessions[0] cancelConnection:_uuid];
+    [self forceDisconnect];
     [self takeOverWhenSystemGone:generation];
 }
 
@@ -839,7 +850,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
             _systemWaitPaged = YES;
             _roundStartTicks = now;
             waited = 0;
-            [_raceSessions[0] connectDevice:_uuid];
+            [self requestConnection];
         }
     }
     if (_systemLinkTicks) {
@@ -913,7 +924,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _state = SourceStateReconnecting;
     [self resetHandsfree];
     [self resetAvrcp];
-    [_raceSessions[0] cancelConnection:_uuid];
+    [self forceDisconnect];
     [self startRoundAfterDisconnect:0];
 }
 
@@ -1006,6 +1017,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         }
         return;
     }
+    _touchedLink = YES;
     if (_stopping || _state == SourceStateReconnecting || _gateway) {
         close(fd);
         [_handsfreeSession closeRFCOMM:_uuid channel:_handsfreeChannel];
@@ -1098,6 +1110,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         }
         return;
     }
+    _touchedLink = YES;
     if (_stopping || _state == SourceStateReconnecting || _avrcp) {
         close(fd);
         [_avrcpSession closeChannel:_uuid psm:kAVCTPPSM];
@@ -1265,7 +1278,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         return;
     }
     BBLog(@"The headphones closed every channel but their link is still up (as when they power off), releasing it");
-    [_raceSessions[0] cancelConnection:_uuid];
+    [self forceDisconnect];
 }
 
 // Passive system-first standby: never sends openChannel(PSM 25) while waiting; listens via peerConnectedHandler and polls
@@ -1362,6 +1375,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         }
         return;
     }
+    _touchedLink = YES;
     if ((_state != SourceStateRacing && _state != SourceStateConnecting) || _stopping ||
         (_passiveRound && _state == SourceStateConnecting && [self shouldUsePassiveSystemFirst])) {
         // A success arriving after we already won (or from an in-flight standby request after passive system-first was turned on):
@@ -2183,6 +2197,7 @@ static const double kQuietPollInterval = 0.02;
 }
 
 - (void)mediaOpened:(int)result cid:(uint16_t)cid mtu:(uint16_t)mtu fd:(int)fd {
+    if (result == 0) _touchedLink = YES;
     if (_state != SourceStateOpeningMedia || _stopping) {
         if (fd >= 0) close(fd);
         return;
@@ -2996,7 +3011,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
             // connection, when handing the headphones back to macOS, when recovering from a deadlocked media stall, or always
             // when the link is to be rebuilt.
             // Not when the headphones ended the session themselves (powering off, switching to another device): the link is theirs to keep or drop
-            [_raceSessions[0] cancelConnection:_uuid];
+            [self forceDisconnect];
             BBLog(@"Requested baseband disconnect");
         }
     }
@@ -3037,7 +3052,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         BBLog(@"Asking macOS to reconnect the headphones");
-        [self->_raceSessions[0] connectDevice:self->_uuid];
+        [self requestConnection];
         // Give the connection request time to arrive; disconnecting the XPC session afterwards does not affect the system's own connection
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self finishTeardown]; });
     });
@@ -3046,15 +3061,20 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
 - (void)finishTeardown {
     int code = _exitCode;
     void (^termination)(int) = _terminationHandler;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        // Disconnect the XPC sessions only after the close/disconnect messages sent above have arrived
+    dispatch_block_t finish = ^{
         for (ClassicSession *session in self->_raceSessions) [session invalidate];
         [self->_mediaSession invalidate];
         [self->_handsfreeSession invalidate];
         [self->_avrcpSession invalidate];
         if (termination) termination(code);
         else exit(code);
-    });
+    };
+    if (!_touchedLink && ![self otherRequestsInFlight] && !_mediaSession.openInFlight) {
+        dispatch_async(dispatch_get_main_queue(), finish);
+        return;
+    }
+    // Disconnect the XPC sessions only after the close/disconnect messages sent above have arrived
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), finish);
 }
 
 @end
