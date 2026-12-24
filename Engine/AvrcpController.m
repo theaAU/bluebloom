@@ -29,6 +29,7 @@ enum { kCapabilityCompanyID = 0x02, kCapabilityEventsSupported = 0x03 };
 enum { kEventPlaybackStatusChanged = 0x01, kEventTrackChanged = 0x02, kEventVolumeChanged = 0x0D };
 enum { kStatusInvalidCommand = 0x00, kStatusInvalidParameter = 0x01 };
 enum { kPlayStatusPlaying = 0x01, kPlayStatusPaused = 0x02 };
+enum { kAttributeTitle = 1, kAttributeLast = 8, kCharsetUTF8 = 0x6A };
 
 typedef void (^VendorReply)(uint8_t ctype, const uint8_t *params, size_t length);
 
@@ -214,6 +215,27 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
     return _playing ? kPlayStatusPlaying : kPlayStatusPaused;
 }
 
+static NSData *EmptyAttributes(const uint8_t *params, size_t length) {
+    static const uint8_t playingTrack[8] = {0};
+    if (length < 9 || memcmp(params, playingTrack, sizeof playingTrack) != 0) return nil;
+    size_t requested = params[8];
+    if (length < 9 + requested * 4) return nil;
+    static const uint8_t title[4] = { 0, 0, 0, kAttributeTitle };
+    const uint8_t *identifiers = requested ? params + 9 : title;
+    uint8_t count = 0;
+    NSMutableData *reply = [NSMutableData dataWithBytes:&count length:1];
+    for (size_t i = 0; i < MAX(requested, (size_t)1); i++) {
+        const uint8_t *identifier = identifiers + i * 4;
+        if (identifier[0] || identifier[1] || identifier[2] || identifier[3] < kAttributeTitle || identifier[3] > kAttributeLast) continue;
+        const uint8_t emptyText[4] = { 0, kCharsetUTF8, 0, 0 };
+        [reply appendBytes:identifier length:4];
+        [reply appendBytes:emptyText length:sizeof emptyText];
+        count++;
+    }
+    [reply replaceBytesInRange:NSMakeRange(0, 1) withBytes:&count];
+    return count ? reply : nil;
+}
+
 - (void)handleVendorCommand:(uint8_t)pdu label:(uint8_t)label params:(const uint8_t *)params length:(size_t)length {
     switch (pdu) {
         case kPduGetCapabilities:
@@ -229,10 +251,10 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
             }
             break;
         case kPduRegisterNotification:
-            if (length >= 1 && params[0] == kEventPlaybackStatusChanged) {
+            if (length == 5 && params[0] == kEventPlaybackStatusChanged) {
                 _statusNotifyLabel = label;
                 [self sendPlayStatus:kCtypeInterim label:label];
-            } else if (length >= 1 && params[0] == kEventTrackChanged) {
+            } else if (length == 5 && params[0] == kEventTrackChanged) {
                 // Browsing not supported: an all-zero track identifier means "current track selected" (AVRCP 1.4 and later)
                 uint8_t reply[9] = { kEventTrackChanged };
                 [self respondVendor:label ctype:kCtypeInterim pdu:pdu params:reply length:sizeof(reply)];
@@ -248,8 +270,10 @@ static NSData *VendorFrame(uint8_t ctype, uint8_t pdu, const uint8_t *params, si
             break;
         }
         case kPduGetElementAttributes: {
-            uint8_t none = 0;  // no track information provided
-            [self respondVendor:label ctype:kCtypeStable pdu:pdu params:&none length:1];
+            NSData *attributes = EmptyAttributes(params, length);
+            uint8_t error = kStatusInvalidParameter;
+            if (attributes) [self respondVendor:label ctype:kCtypeStable pdu:pdu params:attributes.bytes length:attributes.length];
+            else [self respondVendor:label ctype:kCtypeRejected pdu:pdu params:&error length:1];
             break;
         }
         default: {
