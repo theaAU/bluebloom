@@ -277,6 +277,9 @@
   "After 4 seconds": "4 秒后",
   "After 30 seconds": "30 秒后",
   "After 5 minutes": "5 分钟后",
+  "After 15 minutes": "15 分钟后",
+  "After 30 minutes": "30 分钟后",
+  "After 1 hour": "1 小时后",
   "Never": "永不",
   "Pausing saves headphone battery. A longer wait keeps the start of sound from being cut off after a quiet moment, such as in a call.": "暂停可节省耳机电量。等待时间更长时，安静片刻后（例如通话中）声音的开头不会被截掉。"
 }

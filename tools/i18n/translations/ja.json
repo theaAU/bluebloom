@@ -277,6 +277,9 @@
   "After 4 seconds": "4 秒後",
   "After 30 seconds": "30 秒後",
   "After 5 minutes": "5 分後",
+  "After 15 minutes": "15 分後",
+  "After 30 minutes": "30 分後",
+  "After 1 hour": "1 時間後",
   "Never": "しない",
   "Pausing saves headphone battery. A longer wait keeps the start of sound from being cut off after a quiet moment, such as in a call.": "一時停止するとヘッドフォンのバッテリーを節約できます。待ち時間を長くすると、通話中など少し無音が続いたあとでも音の出だしが欠けなくなります。"
 }

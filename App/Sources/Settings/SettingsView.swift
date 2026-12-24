@@ -300,6 +300,9 @@ struct AudioPane: View {
                     Text("After 4 seconds").tag(A2DPDefaultIdleSuspendSeconds)
                     Text("After 30 seconds").tag(30.0)
                     Text("After 5 minutes").tag(300.0)
+                    Text("After 15 minutes").tag(900.0)
+                    Text("After 30 minutes").tag(1800.0)
+                    Text("After 1 hour").tag(3600.0)
                     Text("Never").tag(0.0)
                 } label: {
                     Text("Pause Bluetooth when silent")

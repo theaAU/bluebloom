@@ -277,6 +277,9 @@
   "After 4 seconds": "4초 후",
   "After 30 seconds": "30초 후",
   "After 5 minutes": "5분 후",
+  "After 15 minutes": "15분 후",
+  "After 30 minutes": "30분 후",
+  "After 1 hour": "1시간 후",
   "Never": "안 함",
   "Pausing saves headphone battery. A longer wait keeps the start of sound from being cut off after a quiet moment, such as in a call.": "일시 정지하면 헤드폰 배터리를 아낄 수 있습니다. 대기 시간을 길게 하면 통화 중처럼 잠시 조용한 뒤에도 소리의 시작 부분이 잘리지 않습니다."
 }

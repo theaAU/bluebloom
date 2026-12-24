@@ -277,6 +277,9 @@
   "After 4 seconds": "Tras 4 segundos",
   "After 30 seconds": "Tras 30 segundos",
   "After 5 minutes": "Tras 5 minutos",
+  "After 15 minutes": "Tras 15 minutos",
+  "After 30 minutes": "Tras 30 minutos",
+  "After 1 hour": "Tras 1 hora",
   "Never": "Nunca",
   "Pausing saves headphone battery. A longer wait keeps the start of sound from being cut off after a quiet moment, such as in a call.": "Pausar ahorra batería de los auriculares. Una espera más larga evita que se corte el inicio del sonido tras un momento de silencio, como en una llamada."
 }
