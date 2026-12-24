@@ -15,6 +15,13 @@ cc_test(
 )
 
 objc_library(
+    name = "virtual_clock",
+    testonly = True,
+    srcs = ["virtual_clock.m"],
+    alwayslink = True,
+)
+
+objc_library(
     name = "output_delay_lib",
     testonly = True,
     srcs = ["output_delay.m"],
@@ -38,6 +45,16 @@ objc_library(
 cc_test(
     name = "output_switch_wait",
     size = "small",
+    deps = [
+        ":output_switch_wait_lib",
+        ":virtual_clock",
+    ],
+)
+
+cc_test(
+    name = "output_switch_wait_realtime",
+    size = "medium",
+    tags = ["manual"],
     deps = [":output_switch_wait_lib"],
 )
 
@@ -147,7 +164,7 @@ cc_binary(
 
 # Live capture streaming test: MediaStreamer fed in Core Audio sized bursts (50-85 ms IO buffers) through SystemAudioSource,
 # writing into a socketpair read by a simulated link (healthy, then throttled and released) → send pacing, queue depth, LDAC
-# ABR and BitrateAdapter (SBC) tier changes, chunk size estimate, file playback. Runs in real time (about 45 s).
+# ABR and BitrateAdapter (SBC) tier changes, chunk size estimate, file playback.
 # bazel test //tools/codectest:streamer_pacing or bazel run //tools/codectest:streamer_pacing; exit code is 0 when everything
 # passes. -ObjC keeps the codec classes, which register themselves in +load
 objc_library(
@@ -160,7 +177,18 @@ objc_library(
 
 cc_test(
     name = "streamer_pacing",
-    size = "medium",
+    size = "small",
+    shard_count = 6,
+    deps = [
+        ":streamer_pacing_lib",
+        ":virtual_clock",
+    ],
+)
+
+cc_test(
+    name = "streamer_pacing_realtime",
+    size = "small",
+    env = {"STREAMER_TEST_REALTIME": "1"},
     # Timing-sensitive: keep other tests from running alongside
     tags = ["exclusive"],
     deps = [":streamer_pacing_lib"],
@@ -202,6 +230,16 @@ objc_library(
 
 cc_test(
     name = "idle_suspend",
+    size = "small",
+    deps = [
+        ":idle_suspend_lib",
+        ":virtual_clock",
+    ],
+)
+
+cc_test(
+    name = "idle_suspend_realtime",
     size = "medium",
+    tags = ["manual"],
     deps = [":idle_suspend_lib"],
 )

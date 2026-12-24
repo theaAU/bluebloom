@@ -30,6 +30,7 @@
 // silence still playing when the takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is
 // off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
 // bazel run //tools/codectest:streamer_pacing (or bazel test); exit code is 0 when everything passes.
+// streamer_pacing runs on the virtual clock (virtual_clock.m), streamer_pacing_realtime runs the scenarios of RealTimeNames.
 // STREAMER_TEST_VERBOSE=1 also prints the engine log; STREAMER_TEST_ONLY=<substring> runs only matching scenarios.
 //
 // The SystemAudioSource is used on its virtual device path without the device: it is created without opening anything,
@@ -86,6 +87,23 @@ static double Seconds(uint64_t ticks) { return BBTicksToSeconds(ticks); }
 static double SecondsSince(uint64_t origin) {
     uint64_t now = mach_absolute_time();
     return now > origin ? Seconds(now - origin) : 0;
+}
+
+static void *RunThreadBlock(void *block) {
+    @autoreleasepool {
+        ((__bridge_transfer dispatch_block_t)block)();
+    }
+    return NULL;
+}
+
+static void StartThread(dispatch_block_t block) {
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    if (pthread_create(&thread, &attributes, RunThreadBlock, (__bridge_retained void *)[block copy])) exit(2);
+    pthread_attr_destroy(&attributes);
 }
 
 #pragma mark - Engine log
@@ -278,7 +296,7 @@ static BOOL OnMediaThread(void) {
     SystemAudioSource *_source;
     double _rate;
     size_t _chunk;
-    NSThread *_thread;
+    BOOL _started;
     _Atomic bool _stop;
     _Atomic double _maxLateMs;
     dispatch_semaphore_t _done;
@@ -305,7 +323,8 @@ static BOOL OnMediaThread(void) {
     _Atomic double *maxLateMs = &_maxLateMs;
     dispatch_semaphore_t done = _done;
     BOOL signalsData = _signalsData;
-    _thread = [[NSThread alloc] initWithBlock:^{
+    _started = YES;
+    StartThread(^{
         float *samples = calloc(chunk * 2, sizeof(float));
         double phase = 0, step = 2 * M_PI * 997 / rate;
         uint64_t period = BBSecondsToTicks((double)chunk / rate);
@@ -326,16 +345,14 @@ static BOOL OnMediaThread(void) {
         }
         free(samples);
         dispatch_semaphore_signal(done);
-    }];
-    _thread.qualityOfService = NSQualityOfServiceUserInteractive;
-    [_thread start];
+    });
 }
 
 - (void)stop {
-    if (!_thread) return;
+    if (!_started) return;
     atomic_store(&_stop, true);
     dispatch_semaphore_wait(_done, DISPATCH_TIME_FOREVER);
-    _thread = nil;
+    _started = NO;
 }
 
 @end
@@ -410,7 +427,7 @@ static BOOL OnMediaThread(void) {
     _Atomic double _kbps;
     _Atomic uint64_t _measureFrom;
     _Atomic bool _stop;
-    NSThread *_thread;
+    BOOL _started;
     dispatch_semaphore_t _done;
     NSMutableData *_gaps;  // reader thread only until stop
     uint64_t _packets;
@@ -433,9 +450,8 @@ static BOOL OnMediaThread(void) {
 
 - (void)start {
     __unsafe_unretained LinkReader *weakSelf = self;  // the thread ends in stop, before self can go away
-    _thread = [[NSThread alloc] initWithBlock:^{ [weakSelf run]; }];
-    _thread.qualityOfService = NSQualityOfServiceUserInteractive;
-    [_thread start];
+    _started = YES;
+    StartThread(^{ [weakSelf run]; });
 }
 
 // Earliest start at or after t (seconds since epoch) at which airtime seconds fit between the holes
@@ -509,10 +525,10 @@ static BOOL OnMediaThread(void) {
 }
 
 - (void)stop {
-    if (!_thread) return;
+    if (!_started) return;
     atomic_store(&_stop, true);
     dispatch_semaphore_wait(_done, DISPATCH_TIME_FOREVER);
-    _thread = nil;
+    _started = NO;
 }
 
 - (NSArray<NSNumber *> *)sortedGaps {
@@ -1067,7 +1083,7 @@ static const int kMaxAttempts = 3;
     }
     if (_lockProbeFrom > 0) {
         uint64_t probeFrom = origin + BBSecondsToTicks(_lockProbeFrom);
-        NSThread *probe = [[NSThread alloc] initWithBlock:^{
+        StartThread(^{
             mach_wait_until(probeFrom);
             while (!atomic_load(&probeStop) && lockWaitCount < kMaxLockWaits) {
                 uint64_t before = mach_absolute_time();
@@ -1076,9 +1092,7 @@ static const int kMaxAttempts = 3;
                 mach_wait_until(mach_absolute_time() + BBSecondsToTicks(0.001));
             }
             dispatch_semaphore_signal(probeDone);
-        }];
-        probe.qualityOfService = NSQualityOfServiceUserInteractive;
-        [probe start];
+        });
     }
 
     for (NSArray<NSNumber *> *step in _link) {
@@ -3658,13 +3672,49 @@ static int TestCaptureCadence(void) {
     return failures;
 }
 
-#undef EXPECT
+static NSMutableOrderedSet<NSString *> *gOffered, *gRun;
+static NSUInteger gInShard;
+static BOOL gFilterMatched;
+
+static BOOL RealTimeRun(void) { return getenv("STREAMER_TEST_REALTIME") != NULL; }
+
+static NSArray<NSString *> *RealTimeNames(void) {
+    return @[@"media-thread-lifecycle", @"ldac-48k-2400", @"ldac-48k-960-event", @"aptx-adaptive-ll-48k-960-event", @"ldac-48k-2400-blocked"];
+}
 
 // STREAMER_TEST_ONLY=<substring> runs only the scenarios whose name contains it
-static BOOL Selected(Scenario *scenario) {
-    const char *only = getenv("STREAMER_TEST_ONLY");
-    return !only || [scenario.name containsString:@(only)];
+static BOOL Selected(NSString *name) {
+    static int place;
+    if (!gOffered) {
+        gOffered = [NSMutableOrderedSet orderedSet];
+        gRun = [NSMutableOrderedSet orderedSet];
+    }
+    if ([gOffered containsObject:name]) {
+        printf("  [FAIL] two scenarios are named %s\n", name.UTF8String);
+        exit(1);
+    }
+    [gOffered addObject:name];
+    if ([RealTimeNames() containsObject:name] != RealTimeRun()) return NO;
+    const char *only = getenv("STREAMER_TEST_ONLY"), *count = getenv("TEST_TOTAL_SHARDS"), *index = getenv("TEST_SHARD_INDEX");
+    BOOL wanted = !only || [name containsString:@(only)];
+    gFilterMatched |= wanted;
+    if (count && index && place++ % atoi(count) != atoi(index)) return NO;
+    gInShard++;
+    if (wanted) [gRun addObject:name];
+    return wanted;
 }
+
+static int CheckSelection(void) {
+    int failures = 0;
+    printf("scenario selection\n");
+    EXPECT(gInShard > 0, @"this shard has scenarios (%lu of %lu)", (unsigned long)gInShard, (unsigned long)gOffered.count);
+    EXPECT(gFilterMatched, @"STREAMER_TEST_ONLY matches a scenario of this target");
+    EXPECT([[NSSet setWithArray:RealTimeNames()] isSubsetOfSet:gOffered.set], @"every real-time name is a scenario");
+    printf("  scenarios of this run: %s\n", [gRun.array componentsJoinedByString:@", "].UTF8String);
+    return failures;
+}
+
+#undef EXPECT
 
 static void RunInParallel(NSArray<Scenario *> *scenarios) {
     dispatch_group_t group = dispatch_group_create();
@@ -3680,7 +3730,7 @@ static void RunInParallel(NSArray<Scenario *> *scenarios) {
 static NSArray<Scenario *> *RunScenarios(NSArray<Scenario *> *scenarios) {
     NSMutableArray<Scenario *> *latest = [NSMutableArray array];
     for (Scenario *scenario in scenarios) {
-        if (Selected(scenario)) [latest addObject:scenario];
+        if (Selected(scenario.name)) [latest addObject:scenario];
     }
     NSArray<Scenario *> *pending = [latest copy];
     while (pending.count) {
@@ -3835,25 +3885,70 @@ static int SetSlowRecovery(BOOL on) {
     return ok ? 0 : 1;
 }
 
+@interface MemoryDefaults : NSUserDefaults
+@end
+
+@implementation MemoryDefaults {
+    NSMutableDictionary<NSString *, id> *_values;
+}
+- (id)objectForKey:(NSString *)key {
+    @synchronized(self) { return _values[key]; }
+}
+- (void)setObject:(id)value forKey:(NSString *)key {
+    @synchronized(self) {
+        if (!_values) _values = [NSMutableDictionary dictionary];
+        _values[key] = value;
+    }
+    [NSNotificationCenter.defaultCenter postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+}
+- (void)removeObjectForKey:(NSString *)key { [self setObject:nil forKey:key]; }
+- (BOOL)boolForKey:(NSString *)key { return [[self objectForKey:key] boolValue]; }
+- (void)setBool:(BOOL)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (double)doubleForKey:(NSString *)key { return [[self objectForKey:key] doubleValue]; }
+- (void)setDouble:(double)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+@end
+
+static MemoryDefaults *gDefaults;
+
+static id StandardDefaults(id self, SEL _cmd) { return gDefaults; }
+
+static void KeepDefaultsInMemory(void) {
+    gDefaults = [MemoryDefaults new];
+    method_setImplementation(class_getClassMethod(NSUserDefaults.class, @selector(standardUserDefaults)), (IMP)StandardDefaults);
+}
+
 int main(void) {
     @autoreleasepool {
+        KeepDefaultsInMemory();
         setvbuf(stdout, NULL, _IOLBF, 0);
         InstallLogSink();
         uint64_t began = mach_absolute_time();
         int failures = 0;
-        // The experiments' stored values, put back at the end
-        NSArray<NSString *> *experimentKeys = @[BBExperimentSlowABRKey, BBExperimentInheritACLPriorityKey, BBExperimentShortPacketsKey];
-        NSDictionary<NSString *, id> *storedExperiments = [[NSUserDefaults standardUserDefaults] dictionaryWithValuesForKeys:experimentKeys];
         printf("environment\n");
         failures += SetSlowRecovery(NO);
-        const char *only = getenv("STREAMER_TEST_ONLY");
-        if (!only || [@"burst-window" containsString:@(only)]) failures += TestBurstWindow();
-        if (!only || [@"aptx-adaptive-ll-transitions" containsString:@(only)]) failures += TestLowLatencyTransitions();
-        if (!getenv("STREAMER_TEST_ONLY")) {
-            failures += TestChunkEstimator() + TestOverflowTrim() + TestUpsampledChunks() + TestWallClockAbr() + TestLdacDeadband() +
-                        TestLdacSlowRecovery() + TestShortPacketMTU() + TestMediaThreadLifecycle() + TestPutS24BitExact() + TestPartialWrite() +
-                        TestSbcMTUSwitch() + TestExperimentSwitches() + TestMusicOutputChoice() + TestNativeWarmup() +
-                        TestPassiveWarmupStateMachine();
+        const char *shardFile = getenv("TEST_SHARD_STATUS_FILE");
+        if (shardFile) close(open(shardFile, O_CREAT | O_WRONLY, 0644));
+        const struct { NSString *name; int (*run)(void); } tests[] = {
+            { @"burst-window", TestBurstWindow },
+            { @"aptx-adaptive-ll-transitions", TestLowLatencyTransitions },
+            { @"chunk-estimator", TestChunkEstimator },
+            { @"overflow-trim", TestOverflowTrim },
+            { @"upsampled-chunks", TestUpsampledChunks },
+            { @"wall-clock-abr", TestWallClockAbr },
+            { @"ldac-abr-deadband", TestLdacDeadband },
+            { @"ldac-abr-slow-recovery", TestLdacSlowRecovery },
+            { @"short-packet-mtu", TestShortPacketMTU },
+            { @"media-thread-lifecycle", TestMediaThreadLifecycle },
+            { @"put-s24-bitexact", TestPutS24BitExact },
+            { @"partial-write", TestPartialWrite },
+            { @"sbc-mtu-switch", TestSbcMTUSwitch },
+            { @"experiment-switches", TestExperimentSwitches },
+            { @"music-output-choice", TestMusicOutputChoice },
+            { @"native-warmup", TestNativeWarmup },
+            { @"passive-warmup-state-machine", TestPassiveWarmupStateMachine },
+        };
+        for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
+            if (Selected(tests[i].name)) failures += tests[i].run();
         }
 
         NSArray *healthy = @[@[@0, @(kHealthyKbps)]];
@@ -4081,12 +4176,8 @@ int main(void) {
             }
         }
 
-        if (!only || [@"capture-cadence" containsString:@(only)]) failures += TestCaptureCadence();
-        for (NSString *key in experimentKeys) {
-            id stored = storedExperiments[key];
-            if ([stored isKindOfClass:NSNull.class]) [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
-            else [[NSUserDefaults standardUserDefaults] setObject:stored forKey:key];
-        }
+        if (Selected(@"capture-cadence")) failures += TestCaptureCadence();
+        failures += CheckSelection();
         printf("%s: %d failure%s, %.1f s\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s",
                Seconds(mach_absolute_time() - began));
         BBLogSetSink(nil);
