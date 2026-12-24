@@ -392,9 +392,11 @@ static const uint64_t kLowPowerPollIntervalNs = 100 * NSEC_PER_MSEC;
 // gap. It also keeps the backlog away from adaptive bitrate: with LDAC (QCY MeloBuds Pro) it was still draining when the
 // queue depth warm-up ended, and two tiers were dropped before the link had carried any audio.
 // The chunk size estimate is kept: the device and its IO buffer size are the same before and after
-- (void)dropBacklog {
+- (size_t)dropBacklog {
     uint64_t head = atomic_load_explicit(&_written, memory_order_acquire);
+    uint64_t tail = atomic_load_explicit(&_read, memory_order_relaxed);
     atomic_store_explicit(&_read, head, memory_order_release);
+    return (size_t)(head - tail);
 }
 
 - (size_t)read:(uint8_t *)output frames:(size_t)frames {

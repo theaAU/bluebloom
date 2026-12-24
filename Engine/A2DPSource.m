@@ -2343,10 +2343,14 @@ static int CalibratedLatency(A2DPOutputDelay profile) {
     _remoteSuspended = NO;
     _remoteSuspendSawSilence = NO;
     _streamingSinceTicks = mach_absolute_time();
-    if (resumed) BBLog(@"Resumed after %.0f s suspended", suspended);
     [self reportStatus:LinkStatusStreaming];
     // Start from the newest sound: a backlog sent at once overfills the headphones before they play (see dropBacklog)
-    if (_systemAudio) [_systemAudio dropBacklog];
+    if (_systemAudio) {
+        double skipped = (double)[_systemAudio dropBacklog] / _systemAudio.sampleRate;
+        if (resumed) BBLog(@"Resumed after %.0f s suspended, skipped %.2f s captured before START", suspended, skipped);
+    } else if (resumed) {
+        BBLog(@"Resumed after %.0f s suspended", suspended);
+    }
     // Back to the streaming fetch interval now, not at the next idle check (up to 200 ms later)
     _systemAudio.lowPower = NO;
     // Restarts the encoder's stream (streamWillStart) when it has one. When our START and the headphones' START cross and both

@@ -3587,7 +3587,10 @@ static int TestProfileSwitches(FetchSession *session, CountingFetch *capture, Co
     failures += CheckFetches(capture, 100, @"idle suspend");
     EXPECT([session swapEncoderFor:hq reason:@"HQ while suspended"], @"switch while suspended");
     failures += CheckFetches(capture, 100, @"still suspended");
+    float waiting[4800 * 2] = {0};
+    [capture receiveChunk:waiting frames:4800 rate:48000];
     [session beginStreaming];
+    EXPECT(LogContains(@"s suspended, skipped 0.10 s captured before START"), @"the resume line says how much capture was skipped");
     failures += CheckFetches(capture, 20, @"resume HQ");
     uint8_t seid = 1 << 2;
     [session handleCommand:kSigSuspend label:0 payload:&seid length:1];

@@ -38,7 +38,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Called periodically while streaming is paused: drops old data and keeps only a short recent stretch (not counted as dropped), so the buffer stays small until the stream resumes
 - (void)keepRecentOnly;
 // Discards everything captured so far (not counted as dropped); called when a stream starts or resumes, see the implementation
-- (void)dropBacklog;
+- (size_t)dropBacklog;
 // Virtual device mode: new sound is announced through dataHandler, so the streamer can wait for it instead of checking the buffer every 2 ms
 @property (nonatomic, readonly) BOOL signalsData;
 // Virtual device mode: called on the fetch thread after every fetch that brought new frames (after they are readable); nil to stop.
