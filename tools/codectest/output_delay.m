@@ -170,7 +170,9 @@ static void Known(Device *device) {
     [session suspendStreamWithReason:@"pause"];
     CHECK([session swapEncoderFor:ll reason:@"switch paused"]);
     [session beginStreaming];
+    CHECK(!session.ending);
     [session stopWithReason:@"done" exitCode:0];
+    CHECK(session.ending);
     CHECK(([writes isEqual:@[@87, @220, @87, @0]]));
     printf("Px7: %s\n", writes.description.UTF8String);
 }

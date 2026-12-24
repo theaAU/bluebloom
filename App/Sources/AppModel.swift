@@ -154,6 +154,7 @@ final class AppModel {
     @ObservationIgnored private let batteryPublisher = BatteryPublisher()
     @ObservationIgnored private var linkDownSince: Date?
     @ObservationIgnored private var switchedOutput = false
+    @ObservationIgnored private let outputSwitchWait = OutputSwitchWait()
     // Captured audio thrown away in this session (diagnostics)
     @ObservationIgnored private(set) var droppedSeconds: Double = 0
     @ObservationIgnored private var returnTimer: Timer?
@@ -391,6 +392,7 @@ final class AppModel {
     // Stopping is asynchronous (closes the stream and releases the headphones; 5–10 s when handing back to macOS): a start requested while stopping waits until the stop finishes;
     // the callback only clears the controller it stopped, so a controller created during the stop isn't dropped
     func stopController(then next: (() -> Void)? = nil) {
+        outputSwitchWait.cancel()
         guard let controller else {
             next?()
             return
@@ -684,14 +686,14 @@ final class AppModel {
     // On connecting (streaming starts or idle suspend) switch the output to Blue Bloom, only this once; if the user changes it manually afterwards, don't take it back;
     // when disconnected for more than 3 s (headphones off, out of range) or handed to macOS, restore the previous output so there is still sound
     private func updateOutputRouting(previous: LinkStatus? = nil) {
+        if !settings.autoSwitchOutput || !isConnected { outputSwitchWait.cancel() }
         guard settings.autoSwitchOutput else { return }
-        let connected = status == .streaming || status == .idle
+        let connected = isConnected
         if connected {
             linkDownSince = nil
             let wasConnected = previous == .streaming || previous == .idle
             if let previous, !wasConnected, previous != status, !AudioOutput.isBlueBloomDefault {
-                AudioOutput.switchToBlueBloom()
-                switchedOutput = true
+                switchOutputWhenDelayIsVisible()
             }
             return
         }
@@ -703,6 +705,20 @@ final class AppModel {
         let since = linkDownSince ?? Date()
         linkDownSince = since
         if Date().timeIntervalSince(since) > 3 { restoreOutput() }
+    }
+
+    private func switchOutputWhenDelayIsVisible() {
+        outputSwitchWait.begin(whileWanted: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return false }
+                return self.settings.autoSwitchOutput && self.isConnected && self.controller?.isSessionActive == true
+            }
+        }, perform: { [weak self] in
+            MainActor.assumeIsolated {
+                AudioOutput.switchToBlueBloom()
+                self?.switchedOutput = true
+            }
+        })
     }
 
     // Only restore an output Blue Bloom switched itself; leave one the user picked manually alone, except when Blue Bloom quits or is
@@ -733,6 +749,7 @@ final class AppModel {
     }
 
     func useBlueBloomOutput() {
+        outputSwitchWait.cancel()
         AudioOutput.switchToBlueBloom()
         switchedOutput = true
         refreshSystemState()

@@ -28,6 +28,19 @@ cc_test(
     deps = [":output_delay_lib"],
 )
 
+objc_library(
+    name = "output_switch_wait_lib",
+    testonly = True,
+    srcs = ["output_switch_wait.m"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "output_switch_wait",
+    size = "small",
+    deps = [":output_switch_wait_lib"],
+)
+
 # libldacdec (MIT, see ldacdec/LICENSE, ldacdec/VERSION): open-source LDAC decoder, used only to verify our bitstream
 cc_library(
     name = "ldacdec",

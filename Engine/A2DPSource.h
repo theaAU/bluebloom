@@ -161,6 +161,7 @@ A2DPIdleStep A2DPIdleStepFor(BOOL streaming, BOOL resumable, double quietSeconds
 - (void)braceFor:(double)seconds;
 // Playback delay reported by the headphones (ms), 0 if not reported
 @property (nonatomic, readonly) double headsetDelayMs;
+@property (nonatomic, readonly, getter=isEnding) BOOL ending;
 // UUID bluetoothd assigns to these headphones (macOS uses it as the accessory identifier when publishing the headphones' power source); nil until found
 @property (nonatomic, readonly, nullable) NSUUID *deviceIdentifier;
 

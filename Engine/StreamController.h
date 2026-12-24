@@ -55,6 +55,7 @@ NS_ASSUME_NONNULL_BEGIN
 // Of the current session, or of the last one that got the link while a new one still waits for it
 @property (nonatomic, readonly) SourceTakeover takeover;
 - (void)braceFor:(double)seconds;
+@property (nonatomic, readonly, getter=isSessionActive) BOOL sessionActive;
 @property (nonatomic, readonly) double headsetDelayMs;
 @property (nonatomic, readonly, nullable) NSUUID *deviceIdentifier;
 

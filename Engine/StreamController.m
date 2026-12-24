@@ -272,6 +272,10 @@
     [_session braceFor:seconds];
 }
 
+- (BOOL)isSessionActive {
+    return _session && !_session.ending;
+}
+
 - (double)headsetDelayMs {
     return _session.headsetDelayMs;
 }

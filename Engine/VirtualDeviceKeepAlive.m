@@ -1,7 +1,7 @@
 #import "VirtualDeviceKeepAlive.h"
 #import "BBLog.h"
-#import <CoreAudio/CoreAudio.h>
 #include <dlfcn.h>
+#include <mach/mach_time.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include "VirtualDeviceProtocol.h"
@@ -14,6 +14,8 @@ static const useconds_t kPausePollMicroseconds = 30000;
 static dispatch_source_t gTimer;
 static id<NSObject> gActivity;
 static BOOL gAtExitRegistered;
+static int gAskedLatencyMs;
+static uint64_t gAskedLatencyChangedTicks;
 
 static AudioObjectID PlugInObject(void) {
     AudioObjectPropertyAddress address = { kAudioHardwarePropertyTranslateBundleIDToPlugIn, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
@@ -105,7 +107,26 @@ static void BeatGoneAtExit(void) {
 @implementation VirtualDeviceKeepAlive
 
 + (BOOL)requestOutputLatencyMs:(int)milliseconds {
-    return WriteNumber(kBBPropertyOutputLatencyMs, milliseconds);
+    if (!WriteNumber(kBBPropertyOutputLatencyMs, milliseconds)) {
+        gAskedLatencyMs = 0;
+        return NO;
+    }
+    int asked = milliseconds == kBBReleaseOutputLatency ? kBBDefaultOutputLatencyMs : milliseconds;
+    if (asked != (gAskedLatencyMs ?: kBBDefaultOutputLatencyMs)) gAskedLatencyChangedTicks = mach_absolute_time();
+    gAskedLatencyMs = asked;
+    return YES;
+}
+
++ (AudioObjectID)device {
+    return DeviceObject();
+}
+
++ (int)askedOutputLatencyMs {
+    return gAskedLatencyMs;
+}
+
++ (double)secondsSinceAskedOutputLatencyChanged {
+    return BBTicksToSeconds(mach_absolute_time() - gAskedLatencyChangedTicks);
 }
 
 + (void)start {

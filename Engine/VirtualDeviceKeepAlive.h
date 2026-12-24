@@ -3,11 +3,16 @@
 // the default output with nobody reading it). Protocol: kBBPropertyClientAlive in VirtualDeviceProtocol.h. With a driver older than
 // CFBundleVersion 6 the beats are skipped and the device stays published as before.
 
+#import <CoreAudio/CoreAudio.h>
 #import <Foundation/Foundation.h>
 
 NS_ASSUME_NONNULL_BEGIN
 
 @interface VirtualDeviceKeepAlive : NSObject
+
+@property (class, nonatomic, readonly) AudioObjectID device;
+@property (class, nonatomic, readonly) int askedOutputLatencyMs;
+@property (class, nonatomic, readonly) double secondsSinceAskedOutputLatencyChanged;
 
 // Beats now and then every kBBClientAliveInterval seconds; calling it again does nothing
 + (void)start;

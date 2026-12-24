@@ -2371,6 +2371,10 @@ static const double kQuietPollInterval = 0.02;
     return _streamer ? _encoderMTU : 0;
 }
 
+- (BOOL)isEnding {
+    return _stopping;
+}
+
 - (uint16_t)channelMTU {
     return _streamer ? _media.outMTU : 0;
 }
