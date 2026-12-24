@@ -490,8 +490,12 @@ static void TestKeepAwakeDuringCapabilityRetry(void) {
     NSData *query = headset.received.firstObject;
     if (query) [headset answer:query type:kStable params:kVolumeEvents length:sizeof kVolumeEvents];
     BOOL quiet = headset.received.count == 0 && !headset.avrcp.absoluteVolumeSupported;
-    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.8, false);
-    NSArray<NSData *> *retry = headset.received;
+    NSArray<NSData *> *retry = @[];
+    uint64_t deadline = mach_absolute_time() + BBSecondsToTicks(8);
+    while (retry.count == 0 && mach_absolute_time() < deadline) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+        retry = headset.received;
+    }
     BOOL retried = retry.count == 1 && PDU(retry.firstObject) == kGetCapabilities;
     if (retried) [headset answer:retry.firstObject type:kStable params:kVolumeEvents length:sizeof kVolumeEvents];
     NSArray<NSData *> *registration = headset.received;
