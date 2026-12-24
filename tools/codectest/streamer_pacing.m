@@ -1325,8 +1325,8 @@ static void CheckBlocked(Scenario *s, double blockAt, NSUInteger minSilentDrops,
     double lowAt = [s firstTimeFrom:blockAt kbpsAtLeast:0 atMost:lowKbps];
     [s check:lowAt >= 0 && lowAt - blockAt <= 1.0 format:@"stepped down to <= %.0f kbps within 1 s of the link stopping (after %.2f s)",
         lowKbps, lowAt - blockAt];
-    // While the link stays stopped, a pump returns at once instead of waiting for the send buffer (MediaStreamer
-    // waitForSendBuffer:), so a control call gets the lock between two pumps. Pumps that waited up to 3 ms each would hold
+    // While the link stays stopped, a pump returns at once instead of waiting for the send buffer (SendPacer
+    // SendPacerWaitForSendBuffer), so a control call gets the lock between two pumps. Pumps that waited up to 3 ms each would hold
     // most calls for 1-3 ms
     if (s.lockProbeFrom > 0) {
         [s check:s.lockWaits >= 500 && s.lockWaitP90Ms < 1.0

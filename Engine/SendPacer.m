@@ -15,7 +15,7 @@
 static const double kPaceRate = 1.05;
 static const double kPaceCatchUpRate = 1.15;
 static const double kPaceBurstPackets = 1.25;
-// Longest stretch between two pumps credited to the budget. Only up to one burst (paceMaxBurst:) of it counts when the last
+// Longest stretch between two pumps credited to the budget. Only up to one burst (PaceMaxBurst) of it counts when the last
 // pump stopped for any reason but the budget (the source was short of sound, the socket was busy): idle time never adds up to
 // a burst. When the last pump stopped only because the budget ran out while sound waited, all of it counts: the thread asked to
 // run again within a few ms and got the CPU late (macOS Game Mode, 2026-12-20: wakeups about 25 ms apart, and with aptX
@@ -76,8 +76,9 @@ double SendPacerSecondsUntilAllowed(const SendPacer *pacer, size_t perCall, doub
     return missing / (rate * kPaceRate);
 }
 
-// Live capture, a packet waiting and the send buffer still busy: when the pacing budget owes more sound than that packet and
-// no block is going on, wait for the buffer to empty (at most kSendWaitMilliseconds). YES when it emptied
+// A packet waiting and the send buffer still busy: when the pacing budget owes more sound than that packet, wait for the
+// buffer to empty (at most kSendWaitMilliseconds). YES when it emptied. The caller holds a lock, so it only calls this for
+// live capture with no block going on
 BOOL SendPacerWaitForSendBuffer(const SendPacer *pacer, int fd, BOOL morePending, size_t perCall, double framesPerPacket) {
     if (!(morePending || SendPacerAllows(pacer, perCall, framesPerPacket))) return NO;
     struct pollfd p = { .fd = fd, .events = POLLOUT };
