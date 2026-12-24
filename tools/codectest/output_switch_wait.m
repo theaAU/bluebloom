@@ -166,7 +166,16 @@ int main(void) {
         CHECK(BBTicksToSeconds(switchedAt - began) >= 0.1);
         CheckFinishedOnce();
 
-        Run(1.1);
+        Request(117);
+        processDelayMs = 117;
+        Run(0.3);
+        Begin(wait, Always);
+        CHECK(switches == 0 && RunUntilSwitched());
+        CheckFinishedOnce();
+
+        Request(87);
+        processDelayMs = 87;
+        Run(0.6);
         Request(87);
         CheckImmediate(wait);
 

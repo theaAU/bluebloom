@@ -1793,6 +1793,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         typeof(self) strongSelf = weakSelf;
         if (strongSelf && !strongSelf->_stopping && strongSelf->_state == SourceStateSignalReady) [strongSelf configure];
     });
+    [self requestExpectedOutputDelay];
 }
 
 #pragma mark Choosing codec and sample rate
@@ -2219,17 +2220,32 @@ static const double kQuietPollInterval = 0.02;
     }
 }
 
+- (A2DPOutputDelay)outputDelayForCodec:(A2DPCodec *)codec configuration:(CodecConfiguration *)configuration delayReporting:(BOOL)delayReporting {
+    if (!_useVirtualDevice || !delayReporting) return (A2DPOutputDelay){0};
+    return [codec outputDelayForConfiguration:configuration deviceID:DeviceID(DeviceIDRecord(_device))];
+}
+
+static int CalibratedLatency(A2DPOutputDelay profile) {
+    return profile.calibratedHeadsetMs ? profile.calibratedHeadsetMs + profile.senderMs : kBBReleaseOutputLatency;
+}
+
+- (void)requestExpectedOutputDelay {
+    CodecChoice *choice = [self chooseCodec];
+    BOOL rateWillChange = _systemAudio && [self captureDeviceRate] != choice.configuration.sampleRate;
+    if (!choice.endpoint || rateWillChange) return;
+    int latency = CalibratedLatency([self outputDelayForCodec:choice.endpoint.codec configuration:choice.configuration
+                                               delayReporting:choice.endpoint.delayReporting]);
+    if (latency != kBBReleaseOutputLatency) [self requestLatency:latency];
+}
+
 - (void)updateOutputDelay {
     if (_stopping || _delayConfiguration == _configuration) return;
     double previousHeadsetMs = _delayConfiguration ? _delayEvidence.headsetMs : 0;
     if (_delayConfiguration) _headsetDelayMs = 0;
     _delayConfiguration = _configuration;
-    A2DPOutputDelay profile = {0};
-    if (_useVirtualDevice && _configuredDelayReporting) {
-        profile = [_codec outputDelayForConfiguration:_configuration deviceID:DeviceID(DeviceIDRecord(_device))];
-    }
+    A2DPOutputDelay profile = [self outputDelayForCodec:_codec configuration:_configuration delayReporting:_configuredDelayReporting];
     _delayEvidence = NewDelayEvidence(profile, previousHeadsetMs);
-    [self requestLatency:profile.calibratedHeadsetMs ? profile.calibratedHeadsetMs + profile.senderMs : kBBReleaseOutputLatency];
+    [self requestLatency:CalibratedLatency(profile)];
 }
 
 - (void)updateCaptureTiming {

@@ -4,6 +4,7 @@
 #import "VirtualDeviceProtocol.h"
 #import <CoreWLAN/CoreWLAN.h>
 #import <objc/runtime.h>
+#include <mach/mach_time.h>
 
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "line %d: %s\n", __LINE__, #condition); exit(1); } } while (0)
 
@@ -92,7 +93,20 @@ static Device *Identity(unsigned source, unsigned vendor, unsigned product) {
 - (BOOL)replaceEncoderWith:(id)factory { return NO; }
 @end
 
+enum { kAdaptiveSeid = 1, kSBCSeid = 2, kSignalReady = 4 };
+
+@interface Capture : NSObject
+@property double deviceSampleRate;
+@property double sampleRate;
+@property pid_t deviceExclusiveOwner;
+@end
+
+@implementation Capture
+- (void)stop {}
+@end
+
 @interface A2DPSource (Playback)
+- (void)discover;
 - (void)sendConfiguration:(CodecConfiguration *)configuration endpoint:(id)endpoint;
 - (void)beginStreaming;
 - (void)handleCommand:(uint8_t)signal label:(uint8_t)label payload:(const uint8_t *)payload length:(size_t)length;
@@ -103,13 +117,40 @@ static Device *Identity(unsigned source, unsigned vendor, unsigned product) {
 
 @interface Session : A2DPSource
 @property uint8_t label;
+@property BOOL reporting;
+@property uint8_t rejectedSeid;
+@property unsigned configurations;
 @end
 
 @implementation Session
 - (BOOL)refreshBLEHIDCoexistence { return NO; }
 - (void)sendCommand:(uint8_t)signal payload:(const uint8_t *)payload length:(size_t)length
               reply:(void (^)(uint8_t, const uint8_t *, size_t))reply {
+    if (signal == kSigDiscover) {
+        uint8_t endpoints[] = { kAdaptiveSeid << 2, kMediaAudio << 4 | kSepSink << 3, kSBCSeid << 2, kMediaAudio << 4 | kSepSink << 3 };
+        reply(kMsgAccept, endpoints, sizeof(endpoints));
+        return;
+    }
+    if (signal == kSigGetAllCapabilities) {
+        CodecID codec = payload[0] >> 2 == kAdaptiveSeid ? @"aptx-adaptive" : CodecIDSBC;
+        NSData *element = [A2DPCodec codecWithID:codec].fullCapabilityElement;
+        uint8_t head[] = { kCatMediaTransport, 0, kCatMediaCodec, (uint8_t)element.length };
+        NSMutableData *capabilities = [NSMutableData dataWithBytes:head length:sizeof(head)];
+        [capabilities appendData:element];
+        uint8_t delay[] = { kCatDelayReporting, 0 };
+        if (self.reporting) [capabilities appendBytes:delay length:sizeof(delay)];
+        reply(kMsgAccept, capabilities.bytes, capabilities.length);
+        return;
+    }
     CHECK(signal == kSigSetConfiguration || signal == kSigSuspend);
+    if (signal == kSigSetConfiguration) {
+        self.configurations++;
+        if (payload[0] >> 2 == self.rejectedSeid) {
+            uint8_t rejection[] = { kCatMediaCodec, 0x29 };
+            reply(kMsgReject, rejection, sizeof(rejection));
+            return;
+        }
+    }
     reply(kMsgAccept, NULL, 0);
 }
 - (void)openWhenQuiet:(NSUInteger)polls {}
@@ -307,6 +348,125 @@ static void Fallback(Device *known, CodecConfiguration *configuration, BOOL virt
     CHECK(writes.count == 0 && (legacy ? lookups > 0 : lookups == 0));
 }
 
+static CodecOptions *Preset(NSInteger preset) {
+    CodecOptions *options = [CodecOptions new];
+    options.preferredCodec = @"aptx-adaptive";
+    options.presets = @{options.preferredCodec:@(preset)};
+    return options;
+}
+
+static Session *Link(Device *device, BOOL virtual, BOOL reporting) {
+    lookups = 0;
+    writes = [NSMutableArray array];
+    Session *session = [[Session alloc] initWithDevice:(id)device mode:SourceModePlay rate:48000 file:nil seconds:0 systemAudio:NO];
+    session.useVirtualDevice = virtual;
+    session.reporting = reporting;
+    session.options = Preset(1);
+    session.terminationHandler = ^(int code) {};
+    [session setValue:[Streamer new] forKey:@"streamer"];
+    [session setValue:@(kSignalReady) forKey:@"state"];
+    [session setValue:@(mach_absolute_time() - BBSecondsToTicks(1.6)) forKey:@"linkTicks"];
+    return session;
+}
+
+static void PassIdle(Session *session) {
+    CHECK(session.configurations == 0);
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.4, false);
+}
+
+static void EndWith(Session *session, NSArray<NSNumber *> *expected) {
+    [session beginStreaming];
+    CHECK([writes isEqual:expected]);
+    [session stopWithReason:@"done" exitCode:0];
+    CHECK([writes isEqual:(expected.lastObject.intValue ? [expected arrayByAddingObject:@0] : expected)]);
+}
+
+static void EarlyGuessHolds(Device *known) {
+    Session *session = Link(known, YES, YES);
+    [session discover];
+    CHECK([writes isEqual:@[@87]]);
+    CHECK(session.headsetDelayMs == 0 && !session.configuration && !session.fallbackCodec);
+    PassIdle(session);
+    CHECK(session.configurations == 1);
+    [session beginStreaming];
+    [session report:900];
+    [session report:900];
+    CHECK(([writes isEqual:@[@87, @97]]));
+    [session stopWithReason:@"done" exitCode:0];
+    CHECK(([writes isEqual:@[@87, @97, @0]]));
+
+    session = Link(known, YES, YES);
+    denyNext = YES;
+    [session discover];
+    CHECK(!denyNext && [writes isEqual:@[@87]]);
+    PassIdle(session);
+    EndWith(session, @[@87, @87]);
+}
+
+static void EarlyGuessCorrected(Device *known) {
+    Session *session = Link(known, YES, YES);
+    [session discover];
+    [session updateOptions:Preset(0)];
+    CHECK([writes isEqual:@[@87]]);
+    PassIdle(session);
+    EndWith(session, @[@87, @220]);
+
+    session = Link(known, YES, YES);
+    session.rejectedSeid = kAdaptiveSeid;
+    CodecOptions *options = Preset(1);
+    options.priority = @[CodecIDSBC];
+    session.options = options;
+    [session discover];
+    CHECK([writes isEqual:@[@87]]);
+    PassIdle(session);
+    CHECK(session.configurations == 2 && [session.fallbackCodec isEqual:@"aptx-adaptive"]);
+    EndWith(session, @[@87, @0]);
+}
+
+static void EarlyClaimReleased(Device *known) {
+    for (NSNumber *code in @[@0, @5, @(SourceExitHandedToSystem)]) {
+        Session *session = Link(known, YES, YES);
+        [session discover];
+        CHECK([writes isEqual:@[@87]]);
+        [session stopWithReason:@"stopped while idling" exitCode:code.intValue];
+        CHECK(([writes isEqual:@[@87, @0]]));
+        PassIdle(session);
+        CHECK(session.configurations == 0 && writes.count == 2);
+    }
+}
+
+static void NoEarlyClaim(Device *device, BOOL virtual, BOOL reporting) {
+    Session *session = Link(device, virtual, reporting);
+    [session discover];
+    CHECK(writes.count == 0 && lookups == 0);
+    PassIdle(session);
+    CHECK(session.configurations == 1);
+    EndWith(session, @[]);
+}
+
+static void EarlyRequestWaitsForDeviceRate(Device *known) {
+    Session *session = Link(known, YES, YES);
+    session.desiredSampleRate = 48000;
+    Capture *capture = [Capture new];
+    capture.deviceSampleRate = capture.sampleRate = 44100;
+    [session setValue:capture forKey:@"systemAudio"];
+    [session discover];
+    CHECK(writes.count == 0);
+    capture.deviceSampleRate = capture.sampleRate = 48000;
+    PassIdle(session);
+    CHECK(session.configurations == 1 && [writes isEqual:@[@87]]);
+    [session stopWithReason:@"done" exitCode:0];
+    CHECK(([writes isEqual:@[@87, @0]]));
+}
+
+static void NoIdleRequestsOnce(Device *known) {
+    Session *session = Link(known, YES, YES);
+    [session setValue:@0 forKey:@"linkTicks"];
+    [session discover];
+    CHECK(session.configurations == 1);
+    EndWith(session, @[@87]);
+}
+
 static id NoWiFi(id self, SEL cmd) { return nil; }
 
 int main(void) {
@@ -321,6 +481,14 @@ int main(void) {
         options.presets = @{adaptive.identifier:@1};
         ll = [adaptive configurationForCapability:adaptive.fullCapabilityElement sampleRate:48000 options:options];
         Device *known = Identity(1, 0x19B5, 0x0030);
+        EarlyGuessHolds(known);
+        EarlyGuessCorrected(known);
+        EarlyClaimReleased(known);
+        NoEarlyClaim([Device new], YES, YES);
+        NoEarlyClaim(known, NO, YES);
+        NoEarlyClaim(known, YES, NO);
+        EarlyRequestWaitsForDeviceRate(known);
+        NoIdleRequestsOnce(known);
         Known(known);
         Calibrated(known);
         PreviousProfile(YES);

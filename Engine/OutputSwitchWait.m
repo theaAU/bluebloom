@@ -6,6 +6,7 @@
 
 static const double kOtherProcessMarginSeconds = 0.1;
 static const double kLongestWaitSeconds = 1;
+static const double kSettledSeconds = 0.5;
 static const double kDelayToleranceMs = 0.5;
 
 static const AudioObjectPropertyAddress kDeviceDelay = { kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
@@ -52,7 +53,7 @@ static BOOL ReadsDelay(AudioObjectID device, int milliseconds) {
     [self cancel];
     int asked = VirtualDeviceKeepAlive.askedOutputLatencyMs;
     AudioObjectID device = asked ? VirtualDeviceKeepAlive.device : kAudioObjectUnknown;
-    BOOL settled = VirtualDeviceKeepAlive.secondsSinceAskedOutputLatencyChanged > kLongestWaitSeconds;
+    BOOL settled = VirtualDeviceKeepAlive.secondsSinceAskedOutputLatencyChanged > kSettledSeconds;
     if (device == kAudioObjectUnknown || (settled && ReadsDelay(device, asked))) {
         perform();
         return;
