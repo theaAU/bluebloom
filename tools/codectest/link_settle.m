@@ -13,6 +13,7 @@
 
 enum { kPlugIn = 77, kCallInput = 78, kAdaptiveSeid = 1, kSBCSeid = 2, kSecondSBCSeid = 3 };
 static const double kFullWait = 1.8;
+static const double kFullWaitMargin = 0.1;
 
 static BOOL callInput;
 static NSMutableArray<NSNumber *> *delays;
@@ -419,10 +420,14 @@ static NSString *Path(void) {
     return paths.count == 1 ? paths[0] : [NSString stringWithFormat:@"%lu paths: %@", (unsigned long)paths.count, paths];
 }
 
+static BOOL RightAfterFullWait(double seconds) {
+    return seconds >= kFullWait && seconds < kFullWait + kFullWaitMargin;
+}
+
 static void ExpectFull(Connect *connect, NSString *name, NSString *missing) {
     BOOL streams = [connect streams];
     double configured = [connect time:kSigSetConfiguration at:0];
-    Check(streams && [connect count:kSigSetConfiguration] == 1 && configured >= kFullWait && [Path() containsString:@"full wait"] && [Path() containsString:missing],
+    Check(streams && [connect count:kSigSetConfiguration] == 1 && RightAfterFullWait(configured) && [Path() containsString:@"full wait"] && [Path() containsString:missing],
           [NSString stringWithFormat:@"%@: configured once at %.2f s (%@)", name, configured, Path()]);
     [connect end];
 }
@@ -687,7 +692,7 @@ static void Refused(Refusal refusal) {
     [connect finishHFP];
     BOOL streams = [connect streams];
     double first = [connect time:refusal.signal at:0], second = [connect time:refusal.retried at:1];
-    Check(streams && first > 0 && first < kFullWait && second >= kFullWait && [connect count:refusal.retried] == 2,
+    Check(streams && first > 0 && first < kFullWait && RightAfterFullWait(second) && [connect count:refusal.retried] == 2,
           [NSString stringWithFormat:@"%s at %.2f s: tried again once, at %.2f s", refusal.name, first, second]);
     [connect end];
     StaysOff(@"the connect after that refusal");
@@ -728,7 +733,7 @@ static void CodecFallsBackToAnotherRate(void) {
     [connect finishHFP];
     BOOL streams = [connect streams];
     double configured = [connect time:kSigSetConfiguration at:0];
-    Check(streams && [Path() containsString:@"early"] && configured >= kFullWait && [connect count:kSigSetConfiguration] == 1,
+    Check(streams && [Path() containsString:@"early"] && RightAfterFullWait(configured) && [connect count:kSigSetConfiguration] == 1,
           [NSString stringWithFormat:@"encoder missing and the next codec changes the rate: configured once at %.2f s", configured]);
     [connect end];
 }
