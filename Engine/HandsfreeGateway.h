@@ -13,6 +13,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^closedHandler)(void);
 @property (nonatomic, copy, nullable) void (^batteryHandler)(int percent);
 @property (nonatomic, readonly) BOOL serviceLevelConnected;
+@property (nonatomic, readonly) BOOL handshakeFinished;
 // Battery level reported by the headphones via AT+IPHONEACCEV or AT+BIEV, 0–100; -1 when not reported
 @property (nonatomic, readonly) int batteryPercent;
 

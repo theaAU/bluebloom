@@ -257,3 +257,17 @@ cc_test(
     tags = ["manual"],
     deps = [":idle_suspend_lib"],
 )
+
+objc_library(
+    name = "link_settle_lib",
+    testonly = True,
+    srcs = ["link_settle.m"],
+    linkopts = ["-ObjC"],
+    deps = ["//Engine"],
+)
+
+cc_test(
+    name = "link_settle",
+    size = "medium",
+    deps = [":link_settle_lib"],
+)

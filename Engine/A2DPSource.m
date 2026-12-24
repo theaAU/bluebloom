@@ -105,7 +105,8 @@ static const double kAvrcpRetrySeconds = 10;
 // request lands after our stream is configured, the headphones misbehave: if it is still pending when OPEN is accepted, it is
 // taken as this stream's media channel and our own media channel gets 454 (2026-10-15 05:25:56, 05:29:06); if it arrives after
 // configuration but before OPEN, the headphones ABORT the stream about 0.6 s later (05:59:36). If it arrives when there is only
-// signaling and no configuration yet, the headphones just return 454. So configure only this long after the link comes up
+// signaling and no configuration yet, the headphones just return 454. So configure only this long after the link comes up, or
+// earlier on a link taken over from macOS once nothing of that round can be left (missingForEarlyConfigure)
 static const double kConfigureAfterLinkSeconds = 1.8;
 // The AVRCP channel must connect before the media channel: in the 2026-10-15 bluetoothd log every AVRCP channel Bathys accepted
 // came before the media channel opened; after the media channel opened, both macOS's and our requests got 454 for the whole
@@ -130,6 +131,8 @@ static const NSUInteger kConfigureRetries = 3;
 static const NSUInteger kOpenRetries = 5;
 static const double kOpenRetryInterval = 0.3;
 
+
+static BOOL earlyConfigureFailed;
 
 static NSString *SignalName(uint8_t signal) {
     static NSString *const names[] = {
@@ -359,6 +362,15 @@ static int ConfirmOutputDelay(DelayEvidence *evidence, double milliseconds, uint
     BOOL _pendingReconfigure;
     BOOL _pendingStallRecovery;
     BOOL _handToSystem;
+
+    BOOL _systemConnectionsSettled;
+    BOOL _systemMusicSeen;
+    BOOL _systemCallDeviceSeen;
+    BOOL _systemDevicesGone;
+    BOOL _settling;
+    BOOL _configuredEarly;
+    NSString *_linkTrouble;
+    NSString *_missingForEarly;
 
     MediaStreamer *_streamer;
     NSUInteger _mediaRetries;
@@ -700,6 +712,10 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _systemWaitGeneration++;
     NSUInteger generation = ++_takeoverGeneration;
     [self releaseWarmup];
+    _systemConnectionsSettled = _systemAudioReadyTicks != 0;
+    _systemMusicSeen = [_audioGuard systemHasHeadphonesMusicOutput];
+    _systemCallDeviceSeen = [self systemHasCallDevice];
+    _linkTrouble = nil;
     _takeover = (SourceTakeover){ .method = SourceTakeoverInPlace, .warmup = ACLWarmupNone };
     if (![BBExperiments shared].inheritACLPriority) {
         [self forceSystemOffLink:generation];
@@ -795,6 +811,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         BBLog(@"macOS still has audio devices for the headphones %.0f ms after the forced disconnect, grabbing on the same link anyway", waited * 1000);
     }
     _inPlace = YES;
+    _systemDevicesGone = gone;
     _state = SourceStateConnecting;
     [self updateRaceTimerRate];
     [self linkReady:@"taken over in place"];
@@ -1040,8 +1057,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         _handsfreeRefusals.count ? _handsfreeRefusals : @"none", mtu);
     _handsfreeGrabbed = YES;
     _gateway = [[HandsfreeGateway alloc] initWithSocket:[[L2CAPSocket alloc] initWithFD:fd outMTU:mtu]];
-    _gateway.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
     __weak typeof(self) weakSelf = self;
+    _gateway.logHandler = ^(NSString *message) {
+        BBLog(@"%@", message);
+        [weakSelf channelChanged];
+    };
     _gateway.batteryHandler = ^(int percent) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
@@ -1052,6 +1072,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
         BBLog(@"HFP channel closed");
+        strongSelf->_linkTrouble = @"the HFP channel was lost";
+        [strongSelf channelChanged];
         strongSelf->_gateway = nil;
         strongSelf->_handsfreeDroppedTicks = mach_absolute_time();
         // Race for it again at once, before macOS takes it
@@ -1121,8 +1143,11 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
     _avrcpLost = NO;
     _avrcpBusyStreak = 0;
     _avrcp = [[AvrcpController alloc] initWithSocket:[[L2CAPSocket alloc] initWithFD:fd outMTU:mtu]];
-    _avrcp.logHandler = ^(NSString *message) { BBLog(@"%@", message); };
     __weak typeof(self) weakSelf = self;
+    _avrcp.logHandler = ^(NSString *message) {
+        BBLog(@"%@", message);
+        [weakSelf channelChanged];
+    };
     _avrcp.volumeHandler = ^(int volume) {
         typeof(self) strongSelf = weakSelf;
         if (strongSelf && strongSelf->_remoteVolumeHandler) strongSelf->_remoteVolumeHandler(volume);
@@ -1135,6 +1160,8 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
         BBLog(@"AVRCP channel closed");
+        strongSelf->_linkTrouble = @"the AVRCP channel was lost";
+        [strongSelf channelChanged];
         strongSelf->_avrcp = nil;
         if (strongSelf->_remoteVolumeHandler) strongSelf->_remoteVolumeHandler(-1);
         [strongSelf updateRaceTimerRate];
@@ -1831,20 +1858,101 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 }
 
 // Right after the link comes up, hold off configuring until bluetoothd's round of connection attempts has passed
-// (kConfigureAfterLinkSeconds); keep grabbing the AVRCP channel meanwhile
+// (kConfigureAfterLinkSeconds at the latest); keep grabbing the AVRCP channel meanwhile
 - (void)configureAfterLinkSettles {
-    double remaining = _linkTicks ? kConfigureAfterLinkSeconds - BBTicksToSeconds(mach_absolute_time() - _linkTicks) : 0;
+    double remaining = [self settleSecondsLeft];
     if (remaining <= 0) {
+        BBLog(@"Configuring after the full wait: it was over before the capabilities were read");
         [self configure];
         return;
     }
-    BBLog(@"Link just came up, waiting %.0f ms for the system's round of connection attempts to pass before configuring%@", remaining * 1000, _avrcp ? @"" : @" (still connecting the AVRCP channel meanwhile)");
+    BBLog(@"Link just came up, waiting up to %.0f ms for the system's round of connection attempts to pass before configuring%@", remaining * 1000, _avrcp ? @"" : @" (still connecting the AVRCP channel meanwhile)");
+    _settling = YES;
     __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(remaining * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        typeof(self) strongSelf = weakSelf;
-        if (strongSelf && !strongSelf->_stopping && strongSelf->_state == SourceStateSignalReady) [strongSelf configure];
+        [weakSelf configureSettled];
     });
     [self requestExpectedOutputDelay];
+    [self configureEarlyIfReady];
+}
+
+- (double)settleSecondsLeft {
+    return _linkTicks ? kConfigureAfterLinkSeconds - BBTicksToSeconds(mach_absolute_time() - _linkTicks) : 0;
+}
+
+- (void)configureSettled {
+    if (!_settling) return;
+    _settling = NO;
+    if (_state != SourceStateSignalReady) return;
+    BBLog(@"Configuring after the full wait: %@", _missingForEarly);
+    [self configure];
+}
+
+- (void)channelChanged {
+    if (!_settling) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf configureEarlyIfReady]; });
+}
+
+- (void)configureEarlyIfReady {
+    if (!_settling || _state != SourceStateSignalReady) return;
+    _missingForEarly = [self missingForEarlyConfigure];
+    if (_missingForEarly) return;
+    _settling = NO;
+    _configuredEarly = YES;
+    BBLog(@"Configuring early, %.0f ms before the full wait ends: macOS is off the link, AVRCP and HFP are ready", [self settleSecondsLeft] * 1000);
+    [self configure];
+}
+
+- (nullable NSString *)missingForEarlyConfigure {
+    if (earlyConfigureFailed) return @"an early configuration failed since the app started";
+    if (_waitForLink) return @"the headphones started this connection";
+    if (!_inPlace) return @"the link was not taken over from macOS";
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    if (!_systemConnectionsSettled) [missing addObject:@"macOS's connections were not given time to settle"];
+    if (!_systemMusicSeen) [missing addObject:@"macOS's music output was not seen"];
+    if (!_systemCallDeviceSeen) [missing addObject:@"macOS's call device was not seen"];
+    if (!_systemDevicesGone) [missing addObject:@"macOS's audio devices were not seen to go"];
+    if (_attempts != 1) [missing addObject:@"the first signaling request did not get the channel"];
+    if (_linkTrouble) [missing addObject:_linkTrouble];
+    if (!_avrcp.absoluteVolumeSupported) [missing addObject:_avrcp ? @"AVRCP has not confirmed volume control" : @"AVRCP is not held"];
+    if (!_gateway.handshakeFinished) [missing addObject:_gateway ? @"the HFP handshake is not finished" : @"HFP is not held"];
+    if ([self otherRequestsInFlight]) [missing addObject:@"a channel request is in flight"];
+    if (_awaitingRate || [self rateWillChangeFor:[self chooseCodec]]) [missing addObject:@"the virtual device needs another sample rate"];
+    if (missing.count) return [missing componentsJoinedByString:@", "];
+    int64_t linkState = [_raceSessions[0] linkStateForAddress:_address];
+    if (linkState != 2) _linkTrouble = [NSString stringWithFormat:@"the link state was %lld", linkState];
+    else if ([_audioGuard systemHasHeadphonesDevice]) _linkTrouble = @"macOS had an audio device again";
+    return _linkTrouble;
+}
+
+- (BOOL)systemHasCallDevice {
+    NSString *uid = [[_address.uppercaseString stringByReplacingOccurrencesOfString:@":" withString:@"-"] stringByAppendingString:@":input"];
+    AudioObjectPropertyAddress address = { kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    CFStringRef qualifier = (__bridge CFStringRef)uid;
+    AudioObjectID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    return AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, sizeof(qualifier), &qualifier, &size, &device) == noErr &&
+           device != kAudioObjectUnknown;
+}
+
+- (double)retryDelay:(double)seconds {
+    return _configuredEarly ? MAX(seconds, [self settleSecondsLeft]) : seconds;
+}
+
+- (void)noteEarlyFailure {
+    if (_configuredEarly && !_streamedOnce) earlyConfigureFailed = YES;
+}
+
+- (void)configureWhenSettled {
+    double delay = [self retryDelay:0];
+    if (delay <= 0) {
+        [self configure];
+        return;
+    }
+    BBLog(@"Waiting out the remaining %.0f ms of the full wait before configuring", delay * 1000);
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ [weakSelf configure]; });
 }
 
 #pragma mark Choosing codec and sample rate
@@ -2017,7 +2125,7 @@ static NSString *ProcessLabel(pid_t pid) {
             BBLog(@"Virtual device did not switch to %g kHz (held by another program, or the driver needs updating), re-choosing", rate / 1000);
             [strongSelf->_unsettableRates addObject:@(rate)];
         }
-        [strongSelf configure];
+        [strongSelf configureWhenSettled];
     });
 }
 
@@ -2040,6 +2148,7 @@ static NSString *ProcessLabel(pid_t pid) {
     BBLog(@"Configuring SEID %u: %@", endpoint.seid, configuration.summary);
     [self sendCommand:kSigSetConfiguration payload:request.bytes length:request.length reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
         if (messageType != kMsgAccept) {
+            [self noteEarlyFailure];
             // 0x31 BAD_STATE: the headphone endpoint is not idle yet (the previous stream's channels are not released);
             // 0x13 SEP_IN_USE: the endpoint is held by another connection
             BOOL badState = messageType == kMsgReject && length >= 2 && (payload[1] == kErrBadState || payload[1] == kErrSepInUse);
@@ -2050,14 +2159,15 @@ static NSString *ProcessLabel(pid_t pid) {
                 SinkEndpoint *alternate = [self idleEndpointLike:endpoint];
                 if (alternate) {
                     BBLog(@"SEID %u not idle (0x%02X), configuring SEID %u with the same codec instead", endpoint.seid, payload[1], alternate.seid);
-                    [self configure];
+                    [self configureWhenSettled];
                     return;
                 }
             }
             if (badState && self->_configureRetries < kConfigureRetries) {
                 self->_configureRetries++;
-                BBLog(@"Headphone endpoint not idle yet (0x31), reconfiguring in 0.5 s (attempt %lu)", (unsigned long)self->_configureRetries);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+                double delay = [self retryDelay:0.5];
+                BBLog(@"Headphone endpoint not idle yet (0x31), reconfiguring in %.1f s (attempt %lu)", delay, (unsigned long)self->_configureRetries);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     if (!self->_stopping) [self configure];
                 });
                 return;
@@ -2072,7 +2182,7 @@ static NSString *ProcessLabel(pid_t pid) {
             self->_failedCodecs[self->_codec.identifier] = @(CodecFallbackRejected);
             self->_configuration = nil;
             self->_configuredDelayReporting = NO;
-            [self configure];
+            [self configureWhenSettled];
             return;
         }
         self->_configureRetries = 0;
@@ -2134,14 +2244,16 @@ static const double kQuietPollInterval = 0.02;
     SinkEndpoint *endpoint = _chosen;
     [self sendCommand:kSigOpen payload:&request length:1 reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
         if (messageType != kMsgAccept) {
+            [self noteEarlyFailure];
             // Observed (2026-10-13 19:35:29, 19:35:36, WH-1000XM4): while the headphones were also setting up the HFP
             // connection with us, OPEN returned 0x31; every OPEN sent after HFP was up was accepted. The endpoint is still
             // configured, so resend after a short wait
             BOOL badState = messageType == kMsgReject && length >= 1 && payload[0] == kErrBadState;
             if (badState && self->_openRetries < kOpenRetries) {
                 self->_openRetries++;
-                BBLog(@"OPEN returned 0x31, resending in %.1f s (attempt %lu)", kOpenRetryInterval, (unsigned long)self->_openRetries);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kOpenRetryInterval * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                double delay = [self retryDelay:kOpenRetryInterval];
+                BBLog(@"OPEN returned 0x31, resending in %.1f s (attempt %lu)", delay, (unsigned long)self->_openRetries);
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     if (!self->_stopping && self->_state == SourceStateConfigured && self->_chosen == endpoint) [self open];
                 });
                 return;
@@ -2175,7 +2287,7 @@ static const double kQuietPollInterval = 0.02;
     uint8_t request = (uint8_t)(failed.seid << 2);
     __weak typeof(self) weakSelf = self;
     [self sendCommand:kSigAbort payload:&request length:1 reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([weakSelf retryDelay:0.3] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             typeof(self) strongSelf = weakSelf;
             if (strongSelf && !strongSelf->_stopping) [strongSelf configure];
         });
@@ -2203,6 +2315,7 @@ static const double kQuietPollInterval = 0.02;
         return;
     }
     if (result != 0) {
+        [self noteEarlyFailure];
         if (_mediaRetries >= kMediaRetries) {
             [self stopWithReason:[NSString stringWithFormat:@"Media channel refused (result %d), already reopened %lu times", result, (unsigned long)_mediaRetries] exitCode:2];
             return;
@@ -2223,7 +2336,7 @@ static const double kQuietPollInterval = 0.02;
         uint8_t request = (uint8_t)(_chosen.seid << 2);
         __weak typeof(self) weakSelf = self;
         [self sendCommand:kSigAbort payload:&request length:1 reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)([weakSelf retryDelay:0.5] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 typeof(self) strongSelf = weakSelf;
                 if (strongSelf && !strongSelf->_stopping) [strongSelf configure];
             });
@@ -2248,6 +2361,7 @@ static const double kQuietPollInterval = 0.02;
     uint8_t request = (uint8_t)(_chosen.seid << 2);
     [self sendCommand:kSigStart payload:&request length:1 reply:^(uint8_t messageType, const uint8_t *payload, size_t length) {
         if (messageType != kMsgAccept) {
+            [self noteEarlyFailure];
             if ([self abortAndTryAlternate:@": START rejected"]) return;
             [self stopWithReason:@"START rejected" exitCode:SourceExitHeadsetBusy];
             return;
@@ -2281,10 +2395,13 @@ static int CalibratedLatency(A2DPOutputDelay profile) {
     return profile.calibratedHeadsetMs ? profile.calibratedHeadsetMs + profile.senderMs : kBBReleaseOutputLatency;
 }
 
+- (BOOL)rateWillChangeFor:(CodecChoice *)choice {
+    return _systemAudio && [self captureDeviceRate] != choice.configuration.sampleRate;
+}
+
 - (void)requestExpectedOutputDelay {
     CodecChoice *choice = [self chooseCodec];
-    BOOL rateWillChange = _systemAudio && [self captureDeviceRate] != choice.configuration.sampleRate;
-    if (!choice.endpoint || rateWillChange) return;
+    if (!choice.endpoint || [self rateWillChangeFor:choice]) return;
     int latency = CalibratedLatency([self outputDelayForCodec:choice.endpoint.codec configuration:choice.configuration
                                                delayReporting:choice.endpoint.delayReporting]);
     if (latency != kBBReleaseOutputLatency) [self requestLatency:latency];
@@ -2843,7 +2960,7 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
         if (rate != _awaitingRate) return;
         _awaitingRate = 0;
         if (![self replaceCaptureSource]) return;
-        [self configure];
+        [self configureWhenSettled];
         return;
     }
     if (_state < SourceStateConfigured) {
@@ -2954,6 +3071,8 @@ NSString *SourceTakeoverDescription(SourceTakeover takeover) {
 - (void)stopWithReason:(NSString *)reason exitCode:(int)exitCode {
     if (_stopping) return;
     _stopping = YES;
+    _settling = NO;
+    [self noteEarlyFailure];
     [self requestLatency:kBBReleaseOutputLatency];
     _exitCode = exitCode;
     // A takeover under way ends here: its delayed steps do nothing anymore, and the warmup's silence stops

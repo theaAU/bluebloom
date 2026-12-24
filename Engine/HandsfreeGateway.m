@@ -3,6 +3,7 @@
 // AG supported features bitmap (HFP 1.8 §4.34.1 +BRSF): only bit 10, HF indicators, is declared, to receive battery level.
 // Without three-way calling and codec negotiation declared, the headphones do not send AT+CHLD or AT+BAC; when both sides support HF indicators, the SLC adds an AT+BIND round after AT+CMER (§4.2.1.6)
 static const int kAGFeatures = 1 << 10;
+static const int kHFIndicatorsFeature = 1 << 8;
 // HF indicators (Bluetooth Assigned Numbers §7.6): 1 = enhanced safety, 2 = battery level. Like macOS bluetoothd, both are supported and enabled
 static NSString *const kBINDSupported = @"+BIND: (1,2)";
 static NSArray<NSString *> *BINDEnabled(void) { return @[@"+BIND: 1,1", @"+BIND: 2,1"]; }
@@ -17,6 +18,8 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 @implementation HandsfreeGateway {
     L2CAPSocket *_socket;
     NSMutableData *_buffer;
+    int _headphonesFeatures;
+    BOOL _enabledIndicatorsAnswered;
 }
 
 - (instancetype)initWithSocket:(L2CAPSocket *)socket {
@@ -64,6 +67,7 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
 - (void)handleCommand:(NSString *)command {
     NSString *upper = command.uppercaseString;
     if ([upper hasPrefix:@"AT+BRSF="]) {
+        _headphonesFeatures = [command substringFromIndex:8].intValue;
         [self log:[NSString stringWithFormat:@"HFP handshake: headphones features %@", [command substringFromIndex:8]]];
         [self reply:@[[NSString stringWithFormat:@"+BRSF: %d", kAGFeatures]] ok:YES];
     } else if ([upper isEqualToString:@"AT+CIND=?"]) {
@@ -76,6 +80,7 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
             _serviceLevelConnected = YES;
             [self log:@"HFP service level connection established (held by this tool, macOS can no longer connect HFP)"];
         }
+        [self updateHandshake];
     } else if ([upper hasPrefix:@"AT+XAPL="]) {
         // AT+XAPL=<vendorID>-<productID>-<version>,<features>
         [self log:[NSString stringWithFormat:@"HFP: headphones use Apple extensions (%@)", [command substringFromIndex:8]]];
@@ -84,6 +89,8 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
         [self reply:@[kBINDSupported] ok:YES];
     } else if ([upper isEqualToString:@"AT+BIND?"]) {
         [self reply:BINDEnabled() ok:YES];
+        _enabledIndicatorsAnswered = YES;
+        [self updateHandshake];
     } else if ([upper hasPrefix:@"AT+BIND="]) {
         [self log:[NSString stringWithFormat:@"HFP: headphones support HF indicators %@", [command substringFromIndex:8]]];
         [self reply:@[] ok:YES];
@@ -116,6 +123,13 @@ static NSString *const kXAPLResponse = @"+XAPL=iPhone,7";
         [self log:[NSString stringWithFormat:@"HFP: rejecting unsupported command %@", command]];
         [self reply:@[] ok:NO];
     }
+}
+
+- (void)updateHandshake {
+    BOOL indicators = (_headphonesFeatures & kHFIndicatorsFeature) != 0;
+    if (_handshakeFinished || !_serviceLevelConnected || (indicators && !_enabledIndicatorsAnswered)) return;
+    _handshakeFinished = YES;
+    [self log:@"HFP handshake finished"];
 }
 
 - (void)updateBattery:(int)percent {
