@@ -12,7 +12,7 @@
 // main queue never run.
 //
 // After changing this file, also run the tests on the real clock:
-// bazelisk test //tools/codectest:idle_suspend_realtime //tools/codectest:output_switch_wait_realtime
+// bazelisk test //tools/codectest:idle_suspend_realtime //tools/codectest:output_switch_wait_realtime //tools/codectest:waiting_teardown_realtime //tools/codectest:link_settle_realtime
 // bazelisk build //tools/codectest:streamer_pacing_realtime && bazel-bin/tools/codectest/streamer_pacing_realtime
 // The last line runs the scenarios of streamer_pacing (about 2 minutes), because STREAMER_TEST_REALTIME is not set. A busy Mac
 // can fail the late-25ms and congested ones.

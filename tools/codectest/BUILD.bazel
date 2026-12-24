@@ -68,6 +68,16 @@ objc_library(
 cc_test(
     name = "waiting_teardown",
     size = "small",
+    deps = [
+        ":virtual_clock",
+        ":waiting_teardown_lib",
+    ],
+)
+
+cc_test(
+    name = "waiting_teardown_realtime",
+    size = "medium",
+    tags = ["manual"],
     deps = [":waiting_teardown_lib"],
 )
 
@@ -268,6 +278,16 @@ objc_library(
 
 cc_test(
     name = "link_settle",
+    size = "small",
+    deps = [
+        ":link_settle_lib",
+        ":virtual_clock",
+    ],
+)
+
+cc_test(
+    name = "link_settle_realtime",
     size = "medium",
+    tags = ["manual"],
     deps = [":link_settle_lib"],
 )
