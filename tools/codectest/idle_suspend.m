@@ -111,8 +111,8 @@ static void *CaptureField(SystemAudioSource *capture, const char *name) {
     return (uint8_t *)(__bridge void *)capture + ivar_getOffset(field);
 }
 
-static void AgeSound(SystemAudioSource *capture) {
-    atomic_store((_Atomic uint64_t *)CaptureField(capture, "_lastSoundTicks"), mach_absolute_time() - BBSecondsToTicks(2));
+static void AgeSound(SystemAudioSource *capture, double seconds) {
+    atomic_store((_Atomic uint64_t *)CaptureField(capture, "_lastSoundTicks"), mach_absolute_time() - BBSecondsToTicks(seconds));
 }
 
 static SystemAudioSource *MakeCapture(Class captureClass) {
@@ -128,7 +128,7 @@ static SystemAudioSource *MakeCapture(Class captureClass) {
 static OfflineSession *SuspendedSession(BOOL remote, double seconds) {
     OfflineSession *session = [OfflineSession new];
     SystemAudioSource *capture = MakeCapture(SystemAudioSource.class);
-    AgeSound(capture);
+    AgeSound(capture, 2);
     session.capture = capture;
     session.useVirtualDevice = YES;
     [session setValue:capture forKey:@"systemAudio"];
@@ -233,7 +233,7 @@ static void TestSoundEvents(void) {
     Fetch(session, YES);
     DrainMainQueue();
     Check(!session.starts, @"continuous sound respects a remote suspension");
-    AgeSound(session.capture);
+    AgeSound(session.capture, 2);
     [session idleTick];
     Fetch(session, YES);
     Check(!session.starts, @"the fetch does not send START inline");
@@ -262,7 +262,7 @@ static void TestStaleEvents(void) {
     session = SuspendedSession(NO, 3);
     [session idleTick];
     Fetch(session, YES);
-    AgeSound(session.capture);
+    AgeSound(session.capture, 2);
     DrainMainQueue();
     Check(!session.starts, @"stale sound no longer qualifies at delivery");
 
@@ -695,6 +695,21 @@ static NSString *Hear(int peer, double seconds) {
     return BBHex(data.bytes, data.length);
 }
 
+static BOOL WaitUntil(BOOL (^condition)(void)) {
+    uint64_t deadline = mach_absolute_time() + BBSecondsToTicks(8);
+    while (!condition() && mach_absolute_time() < deadline) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
+    return condition();
+}
+
+static NSString *Await(int peer) {
+    __block NSString *heard = @"";
+    WaitUntil(^BOOL {
+        if (!heard.length) heard = Hear(peer, 0);
+        return heard.length > 0;
+    });
+    return heard;
+}
+
 static NSString *Say(int peer, NSString *hex) {
     NSData *data = Bytes(hex);
     if (write(peer, data.bytes, data.length) != (ssize_t)data.length) exit(2);
@@ -713,6 +728,22 @@ static void CheckTold(NSString *heard, NSString *expected, NSString *what) {
     Check([heard isEqualToString:expected], @"%@: %@", what, heard.length ? heard : @"nothing sent");
 }
 
+static NSString *HearAtAge(LiveSession *session, int peer, double seconds) {
+    if ([[session valueForKey:@"buttonTicks"] unsignedLongLongValue]) {
+        [session setValue:@(mach_absolute_time() - BBSecondsToTicks(seconds)) forKey:@"buttonTicks"];
+    }
+    AgeSound(session.capture, session.sounding ? 0 : seconds);
+    [session idleTick];
+    return Hear(peer, 0);
+}
+
+static NSString *HearUpToAge(LiveSession *session, int peer, double seconds) {
+    NSMutableString *heard = [NSMutableString string];
+    for (double age = 0.2; age < seconds; age += 0.2) [heard appendString:HearAtAge(session, peer, age)];
+    [heard appendString:HearAtAge(session, peer, seconds)];
+    return heard;
+}
+
 static void TestPlaybackStatus(void) {
     printf("playback status told to the headset, on real capture, idle check and reconfigure timers\n");
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
@@ -729,37 +760,41 @@ static void TestPlaybackStatus(void) {
     [session beginStreaming];
     CheckTold(Hear(peer, 1.3), @"", @"the capture starts and stays silent");
     session.sounding = YES;
-    CheckTold(Hear(peer, 0.4), Told(1, NO, YES), @"sound arrives, playing");
+    CheckTold(Await(peer), Told(1, NO, YES), @"sound arrives, playing");
     CheckTold(Hear(peer, 0.4), @"", @"one change per subscription");
     CheckTold(Subscribe(peer, 2), Told(2, YES, YES), @"subscribing again");
     session.sounding = NO;
-    NSString *gap = Hear(peer, 2);
+    NSString *gap = [Hear(peer, 0.1) stringByAppendingString:HearUpToAge(session, peer, 2)];
     session.sounding = YES;
     CheckTold([gap stringByAppendingString:Hear(peer, 0.4)], @"", @"a 2 s track gap");
 
     [session setValue:@YES forKey:@"pendingReconfigure"];
-    NSString *between = Hear(peer, 1);
-    Check(session.configures == 1 && [[session valueForKey:@"state"] integerValue] < kMediaReady, @"the stream is closed to reconfigure");
+    BOOL (^closed)(void) = ^BOOL { return session.configures == 1 && [[session valueForKey:@"state"] integerValue] < kMediaReady; };
+    Check(WaitUntil(closed), @"the stream is closed to reconfigure");
+    NSString *between = Hear(peer, 0.6);
     [session beginStreaming];
     CheckTold([between stringByAppendingString:Hear(peer, 0.6)], @"", @"reconfiguring while playing");
     uint8_t seid = 1 << 2;
     [session handleCommand:kSigSuspend label:0 payload:&seid length:1];
     CheckTold(Hear(peer, 0.6), @"", @"the headphones suspend while the Mac plays on");
     session.sounding = NO;
-    CheckTold(Hear(peer, 3.4), Told(2, NO, NO), @"3 s of silence, paused");
+    CheckTold([Hear(peer, 0.1) stringByAppendingString:HearUpToAge(session, peer, 2.9)], @"", @"2.9 s of silence, still playing");
+    CheckTold(Await(peer), Told(2, NO, NO), @"3 s of silence, paused");
     [session beginStreaming];
 
     CheckTold(Subscribe(peer, 3), Told(3, YES, NO), @"subscribing while paused");
     [session setValue:@YES forKey:@"pendingReconfigure"];
-    between = Hear(peer, 1);
+    Check(WaitUntil(^BOOL { return session.configures == 2; }), @"closed again to reconfigure while paused");
+    between = Hear(peer, 0.6);
     [session beginStreaming];
     CheckTold([between stringByAppendingString:Hear(peer, 1.3)], @"", @"reconfiguring while paused");
     session.idleSuspendSeconds = 1;
-    CheckTold(Hear(peer, 1.4), @"", @"suspended by silence");
-    BOOL suspended = [[session valueForKey:@"idleSuspended"] boolValue];
+    BOOL suspended = WaitUntil(^BOOL { return [[session valueForKey:@"idleSuspended"] boolValue]; });
+    CheckTold(Hear(peer, 0.4), @"", @"suspended by silence");
     session.idleSuspendSeconds = 30;
     session.sounding = YES;
-    CheckTold(Hear(peer, 0.4), Told(3, NO, YES), @"sound resumes the stream, playing");
+    CheckTold(Await(peer), Told(3, NO, YES), @"sound resumes the stream, playing");
+    WaitUntil(^BOOL { return session.starts > 0; });
     Check(suspended && session.starts == 1, @"the stream was suspended and resumed once");
 
     NSString *press = @"90 11 0E 00 48 7C ", *accepted = @"92 11 0E 09 48 7C ";
@@ -774,21 +809,23 @@ static void TestPlaybackStatus(void) {
     };
     CheckTold(Say(peer, pause), [pauseAccepted stringByAppendingString:Told(4, NO, NO)], @"pause button, paused at once");
     (void)Subscribe(peer, 5);
-    CheckTold(Hear(peer, 3.4), @"", @"the Mac paused, still paused");
+    CheckTold(HearUpToAge(session, peer, 3.4), @"", @"the Mac paused, still paused");
     CheckTold(Say(peer, play), [playAccepted stringByAppendingString:Told(5, NO, YES)], @"play button, playing at once");
     (void)Subscribe(peer, 6);
-    CheckTold(Hear(peer, 3.4), @"", @"the Mac plays, still playing");
+    CheckTold(HearUpToAge(session, peer, 3.4), @"", @"the Mac plays, still playing");
     follows = NO;
     CheckTold(Say(peer, pause), [pauseAccepted stringByAppendingString:Told(6, NO, NO)], @"pause button the Mac ignores, paused at once");
     (void)Subscribe(peer, 7);
-    CheckTold(Hear(peer, 2.6), @"", @"nothing more within the grace period");
-    CheckTold(Hear(peer, 0.8), Told(7, NO, YES), @"sound goes on after it, playing");
+    CheckTold(HearUpToAge(session, peer, 2.9), @"", @"nothing more within the grace period");
+    CheckTold(Await(peer), Told(7, NO, YES), @"sound goes on after it, playing");
     session.sounding = NO;
     (void)Subscribe(peer, 8);
-    CheckTold(Hear(peer, 3.4), Told(8, NO, NO), @"silence, paused");
+    CheckTold(HearUpToAge(session, peer, 2.9), @"", @"silence, still playing");
+    CheckTold(HearAtAge(session, peer, 3.1), Told(8, NO, NO), @"silence, paused");
     CheckTold(Say(peer, play), [accepted stringByAppendingString:@"44 00"], @"without a subscription a press sends no status");
     CheckTold(Subscribe(peer, 9), Told(9, YES, YES), @"subscribing right after a play button");
-    CheckTold(Hear(peer, 3.4), Told(9, NO, NO), @"no sound after a play button, paused again");
+    CheckTold(HearUpToAge(session, peer, 2.9), @"", @"no sound yet after a play button, still playing");
+    CheckTold(HearAtAge(session, peer, 3.1), Told(9, NO, NO), @"no sound after a play button, paused again");
     BBLogSetSink(nil);
     Check(lines.count == 18, @"one log line per status sent (%lu)", (unsigned long)lines.count);
     [session end];
