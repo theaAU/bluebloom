@@ -1,5 +1,21 @@
-// After changing this file, also run the tests that use it on the real clock:
+// A clock for tests that would otherwise wait in real time. A test that links this file has its own and the engine's time,
+// waiting, thread and dispatch calls bound to the versions below. System frameworks keep the real ones.
+//
+// Threads, sockets and mutexes are real, but only one thread runs at a time, and it gives up its turn only inside one of these
+// calls. Time moves only when every thread waits: it then jumps to the earliest deadline. A run is therefore the same each time.
+// A missed wake-up, a deadlock, a wait in a call not listed here and dispatch misuse that crashes a real process stop the test
+// with a list of its threads.
+//
+// It cannot show races between threads running at the same moment, how long computing takes, timers firing late, spurious
+// wake-ups or wrong queue priorities. A new waiting or time call in the engine has to be added here. NSDate, NSTimer and
+// NSThread sleep are not supported: they keep real time or never fire, without a message. Blocks the system itself puts on the
+// main queue never run.
+//
+// After changing this file, also run the tests on the real clock:
 // bazelisk test //tools/codectest:idle_suspend_realtime //tools/codectest:output_switch_wait_realtime
+// bazelisk build //tools/codectest:streamer_pacing_realtime && bazel-bin/tools/codectest/streamer_pacing_realtime
+// The last line runs the scenarios of streamer_pacing (about 2 minutes), because STREAMER_TEST_REALTIME is not set. A busy Mac
+// can fail the late-25ms and congested ones.
 
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
@@ -11,14 +27,17 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <time.h>
 #include <unistd.h>
 
 #define REAL(name) ((__typeof__(&name))RealSymbol(#name))
 
 enum { kMaxWaitedFDs = 64, kStuckSeconds = 30, kMaxSwitchesAtOneTime = 1000000 };
+static const double kLongestRunSeconds = 240;
 static const uint64_t kForever = UINT64_MAX;
 static const uint64_t kFirstTick = 1000000000000;
 static const uint64_t kReadAgainNanoseconds = 100000;
+static const CFAbsoluteTime kFirstAbsoluteTime = 800000000;
 
 typedef struct Thread {
     struct Thread *next;
@@ -29,6 +48,7 @@ typedef struct Thread {
     void *result;
     const char *call;
     const void *object;
+    const void *queue;
     uint64_t deadline;
     uint64_t order;
     struct pollfd fds[kMaxWaitedFDs];
@@ -53,9 +73,15 @@ static void *RealSymbol(const char *name) {
     return symbol;
 }
 
+static double Elapsed(void) {
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    return (double)(gNow - kFirstTick) * timebase.numer / timebase.denom / 1e9;
+}
+
 static void Die(const char *reason) {
     fflush(stdout);
-    fprintf(stderr, "virtual clock: %s at %.6f s\n", reason, (double)(gNow - kFirstTick) * 125 / 3 / 1e9);
+    fprintf(stderr, "virtual clock: %s at %.6f s\n", reason, Elapsed());
     for (Thread *thread = gThreads; thread; thread = thread->next) {
         if (thread->finished) continue;
         char name[64] = "";
@@ -126,6 +152,7 @@ static Thread *NextThread(void) {
         if (earliest > gNow) {
             gNow = earliest;
             gSwitchesAtThisTime = 0;
+            if (Elapsed() > kLongestRunSeconds) Die("the test runs far longer than any should, a thread may wait forever");
         }
         for (Thread *thread = gThreads; thread; thread = thread->next) {
             if (!thread->finished && !thread->ready && thread->deadline <= gNow) MakeReady(thread, NO);
@@ -160,19 +187,20 @@ static BOOL Wait(const char *call, const void *object, uint64_t deadline) {
     return self->signalled;
 }
 
-static void WakeOne(const void *object) {
+static BOOL WakeOne(const void *object) {
     Thread *first = NULL;
     for (Thread *thread = gThreads; thread; thread = thread->next) {
         if (thread->finished || thread->ready || thread->object != object) continue;
         if (!first || thread->order < first->order) first = thread;
     }
     if (first) MakeReady(first, YES);
+    return first != NULL;
 }
 
 static void *WatchForStuckThread(void *unused) {
     uint64_t seen = 0;
     for (int seconds = 0;; seconds++) {
-        nanosleep(&(struct timespec){ .tv_sec = 1 }, NULL);
+        REAL(nanosleep)(&(struct timespec){ .tv_sec = 1 }, NULL);
         uint64_t switches = gSwitches;
         if (switches != seen) seconds = 0;
         seen = switches;
@@ -203,6 +231,14 @@ int usleep(useconds_t microseconds) {
     Wait("usleep", NULL, After(TicksFromNanoseconds((uint64_t)microseconds * 1000)));
     return 0;
 }
+
+int nanosleep(const struct timespec *wait, struct timespec *left) {
+    Wait("nanosleep", NULL, After(TicksFromNanoseconds((uint64_t)wait->tv_sec * NSEC_PER_SEC + (uint64_t)wait->tv_nsec)));
+    if (left) *left = (struct timespec){ 0 };
+    return 0;
+}
+
+CFAbsoluteTime CFAbsoluteTimeGetCurrent(void) { return kFirstAbsoluteTime + Elapsed(); }
 
 int os_workgroup_interval_start(os_workgroup_interval_t interval, uint64_t start, uint64_t deadline, os_workgroup_interval_data_t data) {
     if (start > gNow || deadline <= start) return EINVAL;
@@ -281,14 +317,28 @@ int pthread_mutex_lock(pthread_mutex_t *mutex) {
 }
 
 int pthread_mutex_unlock(pthread_mutex_t *mutex) {
+    Self("pthread_mutex_unlock");
     int error = REAL(pthread_mutex_unlock)(mutex);
     WakeOne(mutex);
     return error;
 }
 
 int pthread_cond_signal(pthread_cond_t *condition) {
+    Self("pthread_cond_signal");
     WakeOne(condition);
     return 0;
+}
+
+int pthread_cond_broadcast(pthread_cond_t *condition) {
+    Self("pthread_cond_broadcast");
+    while (WakeOne(condition)) {}
+    return 0;
+}
+
+int pthread_cond_wait(pthread_cond_t *condition, pthread_mutex_t *mutex) {
+    pthread_mutex_unlock(mutex);
+    Wait("pthread_cond_wait", condition, kForever);
+    return pthread_mutex_lock(mutex);
 }
 
 int pthread_cond_timedwait_relative_np(pthread_cond_t *condition, pthread_mutex_t *mutex, const struct timespec *wait) {
@@ -352,15 +402,22 @@ int poll(struct pollfd *fds, nfds_t count, int milliseconds) {
         return;
     }
 }
-- (void)dealloc { [self leaveQueue]; }
+- (void)dealloc {
+    if (!_resumed) Die("a dispatch source was released without being resumed");
+    Self("the release of a dispatch source");
+    [self leaveQueue];
+}
 @end
 
 @interface VirtualSemaphore : NSObject {
   @public
-    intptr_t _count;
+    intptr_t _count, _initialCount;
 }
 @end
 @implementation VirtualSemaphore
+- (void)dealloc {
+    if (_count < _initialCount) Die("a dispatch semaphore was released while in use");
+}
 @end
 
 static VirtualQueue *MainQueue(void) {
@@ -368,6 +425,7 @@ static VirtualQueue *MainQueue(void) {
     if (!queue) {
         queue = [VirtualQueue new];
         queue->_hasThread = YES;
+        gMainThread.queue = (__bridge void *)queue;
     }
     return queue;
 }
@@ -423,6 +481,7 @@ static void WaitForBlock(VirtualQueue *queue, const char *call, uint64_t deadlin
 
 static void *RunQueue(void *context) {
     VirtualQueue *queue = (__bridge_transfer VirtualQueue *)context;
+    tSelf->queue = (__bridge void *)queue;
     for (;;) {
         @autoreleasepool {
             dispatch_block_t block = TakeBlock(queue);
@@ -449,7 +508,8 @@ static void StartThread(void *(*entry)(void *), id context) {
     pthread_attr_destroy(&attributes);
 }
 
-static void QueueChanged(VirtualQueue *queue) {
+static void QueueChanged(VirtualQueue *queue, const char *call) {
+    Self(call);
     if (!queue->_hasThread) {
         queue->_hasThread = YES;
         StartThread(RunQueue, queue);
@@ -459,6 +519,7 @@ static void QueueChanged(VirtualQueue *queue) {
 
 dispatch_queue_t dispatch_queue_create(const char *label, dispatch_queue_attr_t attributes) {
     dispatch_queue_t queue = REAL(dispatch_queue_create)(label, attributes);
+    if (strstr(object_getClassName(queue), "concurrent")) Die("a concurrent dispatch queue, which the clock does not know");
     objc_setAssociatedObject(queue, &kQueueKey, [VirtualQueue new], OBJC_ASSOCIATION_RETAIN);
     return queue;
 }
@@ -471,10 +532,12 @@ void dispatch_async(dispatch_queue_t target, dispatch_block_t block) {
         return;
     }
     [queue->_blocks addObject:[block copy]];
-    QueueChanged(queue);
+    QueueChanged(queue, "dispatch_async");
 }
 
 void dispatch_sync(dispatch_queue_t target, dispatch_block_t work) {
+    VirtualQueue *queue = SerialQueue(target);
+    if (queue && Self("dispatch_sync")->queue == (__bridge void *)queue) Die("dispatch_sync on the queue the thread is running");
     dispatch_block_t block = [work copy];
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
     dispatch_async(target, ^{
@@ -502,7 +565,7 @@ void dispatch_after(dispatch_time_t when, dispatch_queue_t target, dispatch_bloc
     NSUInteger index = queue->_delayed.count;
     while (index > 0 && [queue->_delayed[index - 1][0] unsignedLongLongValue] > when) index--;
     [queue->_delayed insertObject:@[@(when), [block copy]] atIndex:index];
-    QueueChanged(queue);
+    QueueChanged(queue, "dispatch_after");
 }
 
 dispatch_source_t dispatch_source_create(dispatch_source_type_t type, uintptr_t handle, uintptr_t mask, dispatch_queue_t target) {
@@ -527,17 +590,19 @@ void dispatch_source_set_cancel_handler(dispatch_source_t source, dispatch_block
 }
 
 void dispatch_source_set_timer(dispatch_source_t source, dispatch_time_t start, uint64_t interval, uint64_t leeway) {
+    if (interval == 0) Die("a dispatch timer with interval 0, which the clock does not know");
     VirtualSource *virtual = (VirtualSource *)source;
     virtual->_due = start == DISPATCH_TIME_NOW ? gNow : start;
-    virtual->_interval = interval == DISPATCH_TIME_FOREVER || interval == 0 ? kForever : TicksFromNanoseconds(interval);
-    if (virtual->_resumed) QueueChanged(virtual->_queue);
+    virtual->_interval = interval == DISPATCH_TIME_FOREVER ? kForever : TicksFromNanoseconds(interval);
+    if (virtual->_resumed) QueueChanged(virtual->_queue, "dispatch_source_set_timer");
 }
 
 void dispatch_resume(dispatch_object_t object) {
     VirtualSource *source = (VirtualSource *)object;
     if (![source isKindOfClass:VirtualSource.class]) Die("dispatch_resume on something other than a source");
+    if (source->_resumed) Die("a dispatch source was resumed twice");
     source->_resumed = YES;
-    QueueChanged(source->_queue);
+    QueueChanged(source->_queue, "dispatch_resume");
 }
 
 void dispatch_source_cancel(dispatch_source_t object) {
@@ -551,16 +616,17 @@ void dispatch_source_cancel(dispatch_source_t object) {
         source->_cancelHandler = nil;
         if (cancelled) cancelled();
     }];
-    QueueChanged(source->_queue);
+    QueueChanged(source->_queue, "dispatch_source_cancel");
 }
 
 dispatch_semaphore_t dispatch_semaphore_create(intptr_t count) {
     VirtualSemaphore *semaphore = [VirtualSemaphore new];
-    semaphore->_count = count;
+    semaphore->_count = semaphore->_initialCount = count;
     return (dispatch_semaphore_t)semaphore;
 }
 
 intptr_t dispatch_semaphore_signal(dispatch_semaphore_t object) {
+    Self("dispatch_semaphore_signal");
     VirtualSemaphore *semaphore = (VirtualSemaphore *)object;
     semaphore->_count++;
     WakeOne((__bridge void *)semaphore);
@@ -604,6 +670,7 @@ static BOOL gRunLoopStopped;
 
 void CFRunLoopStop(CFRunLoopRef loop) {
     if (loop != CFRunLoopGetMain()) Die("CFRunLoopStop on a run loop other than the main one");
+    Self("CFRunLoopStop");
     gRunLoopStopped = YES;
     WakeOne((__bridge void *)MainQueue());
 }
