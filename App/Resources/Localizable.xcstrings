@@ -5749,43 +5749,43 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zur Untersuchung von Aussetzern; bei keinem Schalter ist erwiesen, dass er sie verhindert. Ändere zum Vergleichen immer nur einen Schalter. Ausblenden lässt die Schalter unverändert; klicke bei gedrückter Optionstaste auf die Version unter „Über“, um sie wieder einzublenden."
+            "value": "Zur Untersuchung von Aussetzern. Ändere zum Vergleichen immer nur einen Schalter. Ausblenden lässt die Schalter unverändert. Klicke bei gedrückter Optionstaste auf die Version unter „Über“, um sie wieder einzublenden."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Para investigar los cortes; no está demostrado que ninguna de estas opciones los evite. Cambia una sola opción cada vez para comparar. Ocultar no cambia las opciones; haz clic en la versión en Acerca de con la tecla Opción pulsada para volver a mostrarlas."
+            "value": "Para investigar los cortes. Cambia una sola opción cada vez para comparar. Ocultar no cambia las opciones. Haz clic en la versión en Acerca de con la tecla Opción pulsada para volver a mostrarlas."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Pour étudier les coupures ; aucune de ces options n’a prouvé qu’elle les évite. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options ; cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau."
+            "value": "Pour étudier les coupures. Modifiez une seule option à la fois pour comparer. Masquer ne change pas les options. Cliquez sur la version dans À propos avec la touche Option enfoncée pour les afficher à nouveau."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "音切れの調査用です。音切れを防ぐ効果が確認されたものはありません。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。"
+            "value": "音切れの調査用です。比較するときは一度に 1 つだけ変更してください。隠してもスイッチの状態は変わりません。再表示するには「情報」のバージョンを Option キーを押しながらクリックします。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "끊김을 조사하기 위한 것으로, 끊김을 막는 효과가 입증된 항목은 없습니다. 비교할 때는 한 번에 하나씩만 변경하세요. 가려도 스위치 상태는 그대로이며, ‘정보’의 버전을 Option 키를 누른 채 클릭하면 다시 표시됩니다."
+            "value": "끊김을 조사하기 위한 것입니다. 비교할 때는 한 번에 하나씩만 변경하세요. 가려도 스위치 상태는 그대로이며, ‘정보’의 버전을 Option 키를 누른 채 클릭하면 다시 표시됩니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用于排查断音，目前都没有被证实能避免断音。请一次只切换一个开关进行对比。隐藏不会改变开关状态；按住 Option 键点按“关于”中的版本号可再次显示。"
+            "value": "用于排查断音。请一次只切换一个开关进行对比。隐藏不会改变开关状态。按住 Option 键点按“关于”中的版本号可再次显示。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "用於排查斷音，目前都未經證實能避免斷音。請一次只切換一個開關來比較。隱藏不會改變開關狀態；按住 Option 鍵點按「關於」中的版本號碼可再次顯示。"
+            "value": "用於排查斷音。請一次只切換一個開關來比較。隱藏不會改變開關狀態。按住 Option 鍵點按「關於」中的版本號碼可再次顯示。"
           }
         }
       }
@@ -8693,43 +8693,43 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Spielt vor der Übernahme des Kopfhörers kurz Stille über macOS ab, damit die Verbindung ihre hohe Priorität behalten kann. Beim Ändern wird der Kopfhörer neu verbunden."
+            "value": "Spielt vor der Übernahme des Kopfhörers kurz Stille über macOS ab, damit die Verbindung ihre hohe Priorität behalten kann. Standardmäßig aktiviert. Beim Ändern wird der Kopfhörer neu verbunden."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Reproduce un instante de silencio a través de macOS antes de tomar el control de los auriculares, para que su enlace pueda conservar la prioridad alta. Al cambiarlo se reconectan los auriculares."
+            "value": "Reproduce un instante de silencio a través de macOS antes de tomar el control de los auriculares, para que su enlace pueda conservar la prioridad alta. Activado por defecto. Al cambiarlo se reconectan los auriculares."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Diffuse un bref silence via macOS avant de prendre le contrôle du casque, afin que sa liaison puisse conserver sa priorité élevée. Toute modification reconnecte le casque."
+            "value": "Diffuse un bref silence via macOS avant de prendre le contrôle du casque, afin que sa liaison puisse conserver sa priorité élevée. Activé par défaut. Toute modification reconnecte le casque."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ヘッドフォンを引き継ぐ前に macOS 経由で無音を少しだけ再生し、リンクの高い優先度が残るようにします。変更するとヘッドフォンを再接続します。"
+            "value": "ヘッドフォンを引き継ぐ前に macOS 経由で無音を少しだけ再生し、リンクの高い優先度が残るようにします。デフォルトでオン。変更するとヘッドフォンを再接続します。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "헤드폰을 넘겨받기 전에 macOS를 통해 잠깐 무음을 재생하여 링크의 높은 우선순위가 유지될 수 있게 합니다. 변경하면 헤드폰을 다시 연결합니다."
+            "value": "헤드폰을 넘겨받기 전에 macOS를 통해 잠깐 무음을 재생하여 링크의 높은 우선순위가 유지될 수 있게 합니다. 기본적으로 켜져 있습니다. 변경하면 헤드폰을 다시 연결합니다."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "接管耳机前，先通过 macOS 播放片刻静音，让耳机的链路有机会保留高优先级。切换后将重连耳机。"
+            "value": "接管耳机前，先通过 macOS 播放片刻静音，让耳机的链路有机会保留高优先级。默认打开。切换后将重连耳机。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "接管耳機前，先透過 macOS 播放片刻靜音，讓耳機的連線有機會保留高優先權。切換後將重新連接耳機。"
+            "value": "接管耳機前，先透過 macOS 播放片刻靜音，讓耳機的連線有機會保留高優先權。預設開啟。切換後將重新連接耳機。"
           }
         }
       }
