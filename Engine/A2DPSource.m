@@ -1907,7 +1907,6 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 
 - (nullable NSString *)missingForEarlyConfigure {
     if (earlyConfigureFailed) return @"an early configuration failed since the app started";
-    if (_waitForLink) return @"the headphones started this connection";
     if (!_inPlace) return @"the link was not taken over from macOS";
     NSMutableArray<NSString *> *missing = [NSMutableArray array];
     if (!_systemConnectionsSettled) [missing addObject:@"macOS's connections were not given time to settle"];

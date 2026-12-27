@@ -344,6 +344,17 @@ static Radio *Ready(NSString *label) {
     [self awaitTakeover];
 }
 
+- (void)takeOverAfterHeadphonesConnect {
+    _source.waitForLink = YES;
+    [_source startRoundPagingAfter:-1];
+    [_source raceTick];
+    _radio.linkState = 2;
+    [_source handlePeerConnected:_uuid];
+    Need(Until(1, ^BOOL { return [[self.source valueForKey:@"systemLinkTicks"] unsignedLongLongValue] != 0; }), "link up");
+    _guard.systemHasHeadphonesDevice = _guard.systemHasHeadphonesMusicOutput = YES;
+    [self awaitTakeover];
+}
+
 - (void)awaitTakeover {
     Need(Until(3, ^BOOL { return [[self.source valueForKey:@"inPlace"] boolValue]; }), "taken over in place");
 }
@@ -570,7 +581,17 @@ static void MissingConditions(void) {
     });
     Missing(@"link not up", @"link state", nil, ^(Connect *connect) { connect.radio.linkState = 1; });
     Missing(@"macOS has a device again", @"audio device again", nil, ^(Connect *connect) { connect.guard.systemHasHeadphonesDevice = YES; });
-    Missing(@"passive session that took over in place", @"headphones started", nil, ^(Connect *connect) { connect.source.waitForLink = YES; });
+}
+
+static void HeadphonesConnectByThemselves(void) {
+    Connect *connect = [Connect new];
+    [connect takeOverAfterHeadphonesConnect];
+    [connect allButHandshake:0.4];
+    BOOL waiting = [connect count:kSigSetConfiguration] == 0;
+    [connect finishHFP];
+    ExpectEarly(connect, @"headphones that connected by themselves, taken over in place");
+    Check(waiting, @"and nothing was configured before the HFP handshake finished");
+    [connect end];
 }
 
 static void MissingChannels(void) {
@@ -633,7 +654,7 @@ static void OtherLinks(void) {
     [connect.radio answer:454 fd:-1];
     [connect allButHandshake:0.4];
     [connect finishHFP];
-    ExpectFull(connect, @"headset-started connect after a failed takeover", @"headphones started");
+    ExpectFull(connect, @"headset-started connect after a failed takeover", @"not taken over");
 
     connect = [Connect new];
     connect.radio.linkState = 1;
@@ -838,6 +859,7 @@ int main(int argc, char **argv) {
         WithoutIndicators();
         LastEvents();
         MissingConditions();
+        HeadphonesConnectByThemselves();
         MissingChannels();
         LostChannels();
         OtherLinks();
