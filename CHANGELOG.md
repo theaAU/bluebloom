@@ -2,6 +2,12 @@
 
 All notable changes to Blue Bloom are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/). Versions before 1.0 are pre-releases.
 
+## [Unreleased]
+
+### Changed
+
+- Blue Bloom now keeps the high link priority macOS gives the headphones when it takes them over, against dropouts while the Mac looks for AirPlay or AirDrop devices. It plays about 0.15 seconds of silence through macOS first, which makes connecting about 0.25 seconds longer. When the headphones connect by themselves, Blue Bloom lets macOS connect their audio first and then takes them over, so sound starts about 1.3 seconds later than before (an estimate from logged connects). Measured on one Mac (Mac Studio with Apple N1) with one pair of headphones (Px7 S2e), one run each with four AirPlay searches: no dropouts, against 8 without it. Other Macs and headphones may differ, and "Pause AirDrop and AirPlay while streaming" stays available. The switch "Inherit the link priority from macOS" in the hidden Experiments section turns it off for a comparison (#18).
+
 ## [1.1.2] - 2026-12-04
 
 This version updates the Blue Bloom audio device (driver version 10) and, if you use "Pause AirDrop and AirPlay while streaming", the optional AWDL helper (version 2). Blue Bloom prompts to update them in the menu bar panel after you open the new version, which needs an administrator password.

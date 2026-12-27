@@ -21,7 +21,7 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 
 - **Better codecs**: LDAC up to 96 kHz / 24-bit (330, 660 or 990 kbps), aptX Adaptive (24-bit, 265 to 427 kbps), aptX HD (24-bit), aptX, AAC up to 320 kbps, and SBC including SBC XQ (dual channel, about 500 kbps).
 - **Adaptive bitrate**: when the Bluetooth link gets congested, LDAC, aptX Adaptive, SBC and AAC step down and come back up once it clears.
-- **Wi-Fi coexistence**: detects 2.4 GHz Wi-Fi and adapts packet size and bitrate recovery automatically, plus an optional **Pause AirDrop and AirPlay while streaming** toggle in **Settings › Advanced › Wi-Fi Interference** to prevent AWDL dropouts on Macs with shared Wi-Fi and Bluetooth radios.
+- **Wi-Fi coexistence**: detects 2.4 GHz Wi-Fi and adapts packet size and bitrate recovery automatically. It also keeps the high link priority macOS gives the headphones, against dropouts while the Mac looks for AirPlay or AirDrop devices. An optional **Pause AirDrop and AirPlay while streaming** toggle in **Settings › Advanced › Wi-Fi Interference** covers cases where that is not enough.
 - **Sample rate that follows your music**: while Apple Music plays, Blue Bloom aims for the track's sample rate (within what the codec supports); otherwise it follows the output device. When a player sets the device to a rate the codec doesn't take (Roon in exclusive mode playing a 96 kHz album into aptX headphones, say), Blue Bloom converts it to the nearest rate the codec does take.
 - **Volume and buttons**: the Mac volume drives the headphones' own amplifier (AVRCP absolute volume), and the headphones' play, pause and skip buttons control the Mac.
 - **Battery level** of the headphones in the menu.
@@ -64,7 +64,7 @@ R2 headphones have not been tested.
 ## Limitations
 
 - While Blue Bloom is connected, other apps can't use the headphones' microphone, including calls, dictation and recording.
-- macOS uses the same Bluetooth radio to scan for nearby devices (for about 15 seconds when you come back to the Mac after a pause, and when the Sound menu or Control Center opens), and Macs with shared Wi-Fi and Bluetooth radios can also pause Bluetooth briefly during AWDL discovery (AirDrop/AirPlay). At a fixed bitrate, especially the highest one, the sound can drop out then; Adaptive steps down while a scan lasts, and enabling **Settings › Advanced › Pause AirDrop and AirPlay while streaming** prevents AWDL bursts while audio is playing.
+- macOS uses the same Bluetooth radio to scan for nearby devices (for about 15 seconds when you come back to the Mac after a pause, and when the Sound menu or Control Center opens), and Macs with shared Wi-Fi and Bluetooth radios can also pause Bluetooth briefly during AWDL discovery (AirDrop/AirPlay). At a fixed bitrate, especially the highest one, the sound can drop out then. Adaptive steps down while a scan lasts, and Blue Bloom keeps the headphones' link at high priority. With that, four AirPlay searches caused no dropouts, against 8 without it, in one run each on one Mac (Mac Studio with Apple N1) with one pair of headphones (Px7 S2e). Other Macs and headphones may differ. If the sound still drops out, **Settings › Advanced › Pause AirDrop and AirPlay while streaming** prevents AWDL bursts while audio is playing.
 - Blue Bloom relies on private macOS interfaces, so a macOS update can break it. If that happens, turn Blue Bloom off or quit it.
 
 ## Install
