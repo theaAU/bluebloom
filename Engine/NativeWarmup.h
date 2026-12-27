@@ -4,8 +4,8 @@
 // without waiting for the headphones to accept START, and lowers it again only when a regular AVDTP suspend succeeds, about 30 ms
 // after the output stops (read from bluetoothd of macOS 27.0 26A428 and its log on an Apple N1, 2026-12). A forced disconnect
 // closes the stream without a suspend, so one sent while the output is still running leaves the link raised for whoever uses
-// it next, our own channel included: during four AirPlay searches our media channel was blocked 12 times without the warmup and
-// never with it (Apple N1, Px7 S2e, one run each, 2026-12-28).
+// it next, our own channel included: with four AirPlay search requests per run our media channel was blocked 12 times without the
+// warmup and never with it (Apple N1, Px7 S2e, one run each, 2026-12-28).
 // Hence the one rule: the forced disconnect goes out while the silence is still playing; stop only once macOS has let go.
 // The default output device is never changed, and the silence goes to the given device only.
 
