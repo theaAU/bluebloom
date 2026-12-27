@@ -5744,7 +5744,7 @@
         }
       }
     },
-    "For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.": {
+    "For investigating dropouts. Change one switch at a time to compare. Hide keeps the switches as they are. Option-click the version in About to show this again.": {
       "localizations": {
         "de": {
           "stringUnit": {
@@ -8688,7 +8688,7 @@
         }
       }
     },
-    "Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.": {
+    "Plays a moment of silence through macOS before taking over the headphones, so their link can keep its high priority. On by default. Changing this reconnects the headphones.": {
       "localizations": {
         "de": {
           "stringUnit": {

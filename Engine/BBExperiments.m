@@ -41,7 +41,7 @@ static BOOL Switch(NSString *key, BOOL fallback) {
 }
 
 static BOOL StoredSlowABR(void) { return Switch(BBExperimentSlowABRKey, NO); }
-static BOOL StoredInheritACLPriority(void) { return Switch(BBExperimentInheritACLPriorityKey, NO); }
+static BOOL StoredInheritACLPriority(void) { return Switch(BBExperimentInheritACLPriorityKey, YES); }
 static BOOL StoredShortPackets(void) { return Switch(BBExperimentShortPacketsKey, YES); }
 
 // Updates a cached switch and announces it when it changed
@@ -121,7 +121,7 @@ static void Update(_Atomic BOOL *cache, BOOL value, NSString *key) {
 - (NSArray<NSString *> *)activeNames {
     NSMutableArray<NSString *> *names = [NSMutableArray array];
     if (self.slowABR) [names addObject:@"slow-abr"];
-    if (self.inheritACLPriority) [names addObject:@"inherit-acl-priority"];
+    if (!self.inheritACLPriority) [names addObject:@"inherit-acl-priority off"];
     if (!self.shortPackets) [names addObject:@"short-packets off"];
     if (self.testSuspendAfterSeconds > 0) {
         [names addObject:[NSString stringWithFormat:@"test-suspend (after %.0f s, resume after %.0f s)", self.testSuspendAfterSeconds, self.testResumeAfterSeconds]];

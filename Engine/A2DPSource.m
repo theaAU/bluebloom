@@ -64,7 +64,7 @@ static const double kRoundTimeout = 6;
 // until macOS's audio devices for the headphones are gone: their unpublishing came in the same millisecond as macOS's AVDTP
 // signaling channel closing, and requests made before that got a fake signaling channel once (that teardown took 276 ms)
 static const double kTakeoverMaxWaitSeconds = 0.8;
-// With the inherit-acl-priority experiment, the warmup's silence goes on after the forced disconnect until macOS's audio devices
+// With inheritACLPriority on (BBExperiments), the warmup's silence goes on after the forced disconnect until macOS's audio devices
 // for the headphones are gone, at most this long: by then bluetoothd is closing the stream (which takes 50–280 ms), and the
 // output stopping no longer makes it suspend the stream and lower the link's priority (NativeWarmup)
 static const double kWarmupReleaseSeconds = 0.3;
@@ -706,7 +706,7 @@ NSString *A2DPDeviceIdentity(IOBluetoothDevice *device) {
 }
 
 // See kTakeoverMaxWaitSeconds. A link that goes down meanwhile falls back to paging (startRoundAfterDisconnect).
-// With the inherit-acl-priority experiment the forced disconnect waits for the warmup (NativeWarmup); whatever goes wrong with
+// With inheritACLPriority on the forced disconnect waits for the warmup (NativeWarmup); whatever goes wrong with
 // the warmup, the takeover goes on as without it
 - (void)takeOverInPlace {
     _state = SourceStateReconnecting;

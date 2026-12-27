@@ -11,17 +11,23 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
-enum { kPlugIn = 77, kCallInput = 78, kAdaptiveSeid = 1, kSBCSeid = 2, kSecondSBCSeid = 3 };
+enum { kPlugIn = 77, kCallInput = 78, kMusicOutput = 79, kAdaptiveSeid = 1, kSBCSeid = 2, kSecondSBCSeid = 3 };
 static const double kFullWait = 1.8;
 static const double kFullWaitMargin = 0.1;
 
 static BOOL callInput;
+static _Atomic BOOL silencePlaying;
+static OSStatus silenceStart;
 static NSMutableArray<NSNumber *> *delays;
 static NSMutableArray<NSString *> *paths;
 static int failures;
 
 OSStatus AudioObjectGetPropertyData(AudioObjectID object, const AudioObjectPropertyAddress *address,
                                     UInt32 size, const void *qualifier, UInt32 *bytes, void *data) {
+    if (object == kMusicOutput && address->mSelector == kAudioDevicePropertyDeviceIsRunning) {
+        *(UInt32 *)data = silencePlaying;
+        return noErr;
+    }
     AudioObjectID found = kAudioObjectUnknown;
     if (address->mSelector == kAudioHardwarePropertyTranslateBundleIDToPlugIn) found = kPlugIn;
     else if (address->mSelector != kAudioHardwarePropertyTranslateUIDToDevice) return kAudioHardwareUnknownPropertyError;
@@ -39,6 +45,23 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPrope
     [delays addObject:(__bridge NSNumber *)*(CFNumberRef *)data];
     return noErr;
 }
+
+OSStatus AudioDeviceCreateIOProcID(AudioObjectID device, AudioDeviceIOProc proc, void *client, AudioDeviceIOProcID *procID) {
+    *procID = proc;
+    return device == kMusicOutput ? noErr : kAudioHardwareBadDeviceError;
+}
+
+OSStatus AudioDeviceStart(AudioObjectID device, AudioDeviceIOProcID procID) {
+    silencePlaying = silenceStart == noErr;
+    return silenceStart;
+}
+
+OSStatus AudioDeviceStop(AudioObjectID device, AudioDeviceIOProcID procID) {
+    silencePlaying = NO;
+    return noErr;
+}
+
+OSStatus AudioDeviceDestroyIOProcID(AudioObjectID device, AudioDeviceIOProcID procID) { return noErr; }
 
 @interface A2DPSource (LinkSettleTest)
 - (void)startRoundPagingAfter:(double)pageDelay;
@@ -106,6 +129,7 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPrope
 @end
 
 @implementation Guard
+- (AudioObjectID)musicOutputDevice { return self.systemHasHeadphonesMusicOutput ? kMusicOutput : kAudioObjectUnknown; }
 - (void)stop {}
 @end
 
@@ -122,6 +146,7 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPrope
 @property NSString *label;
 @property BOOL ready;
 @property int64_t linkState;
+@property int pages;
 @property (copy) ChannelOpenHandler opening;
 @property (copy) RFCOMMOpenHandler openingRFCOMM;
 @property (copy) dispatch_block_t cancelled;
@@ -133,7 +158,7 @@ OSStatus AudioObjectSetPropertyData(AudioObjectID object, const AudioObjectPrope
 - (BOOL)openInFlight { return self.opening != nil; }
 - (BOOL)rfcommInFlight { return self.openingRFCOMM != nil; }
 - (int64_t)linkStateForAddress:(NSString *)address { return self.linkState; }
-- (void)connectDevice:(NSUUID *)device {}
+- (void)connectDevice:(NSUUID *)device { self.pages++; }
 - (void)cancelConnection:(NSUUID *)device { if (self.cancelled) self.cancelled(); }
 - (void)openChannel:(NSUUID *)device psm:(uint16_t)psm handler:(ChannelOpenHandler)handler {
     self.opening = handler;
@@ -601,23 +626,24 @@ static void LostChannels(void) {
 
 static void OtherLinks(void) {
     Connect *connect = [Connect new];
-    connect.source.waitForLink = YES;
+    connect.source.waitForLink = connect.source.skipPassiveWarmup = YES;
     [connect.source startRoundPagingAfter:-1];
     [connect.source raceTick];
     connect.radio.linkState = 2;
     [connect.radio answer:454 fd:-1];
     [connect allButHandshake:0.4];
     [connect finishHFP];
-    ExpectFull(connect, @"headset-started connect", @"headphones started");
+    ExpectFull(connect, @"headset-started connect after a failed takeover", @"headphones started");
 
     connect = [Connect new];
     connect.radio.linkState = 1;
+    [connect.source setValue:@1 forKey:@"round"];
     [connect.source startRoundPagingAfter:0];
     connect.radio.linkState = 2;
     [connect.source handlePeerConnected:connect.uuid];
     [connect allButHandshake:0.4];
     [connect finishHFP];
-    ExpectFull(connect, @"fresh link", @"not taken over");
+    ExpectFull(connect, @"fresh link in a second round", @"not taken over");
 }
 
 static void TimerMeetsEvent(void) {
@@ -753,6 +779,44 @@ static void EndedBeforeStart(void) {
     StaysOff(@"connect 2 after that");
 }
 
+static void TakenOverByDefault(void) {
+    Connect *connect = [Connect new];
+    dispatch_block_t macOSLeaves = connect.radio.cancelled;
+    __block int cancels = 0;
+    __block BOOL playing = NO;
+    connect.radio.cancelled = ^{
+        cancels++;
+        playing = silencePlaying;
+        macOSLeaves();
+    };
+    [connect takeOver];
+    Check(cancels == 1 && playing && connect.source.takeover.warmup == ACLWarmupSucceeded && Until(1, ^BOOL { return !silencePlaying; }),
+          [NSString stringWithFormat:@"by default macOS is forced off once, while silence plays, and the silence stops after (%@)", SourceTakeoverDescription(connect.source.takeover)]);
+    [connect end];
+
+    connect = [Connect new];
+    silenceStart = kAudioHardwareNotRunningError;
+    [connect takeOver];
+    silenceStart = noErr;
+    Check(connect.source.takeover.warmup == ACLWarmupFailed && !silencePlaying, @"silence that cannot start: taken over in place without it");
+    [connect end];
+
+    connect = [Connect new];
+    __weak Connect *weakConnect = connect;
+    macOSLeaves = connect.radio.cancelled;
+    connect.radio.cancelled = ^{
+        macOSLeaves();
+        weakConnect.radio.linkState = 0;
+    };
+    [connect beginManual];
+    connect.guard.systemHasHeadphonesDevice = connect.guard.systemHasHeadphonesMusicOutput = YES;
+    int pages = connect.radio.pages;
+    BOOL again = Until(4, ^BOOL { return connect.radio.pages > pages; });
+    Check(again && connect.radio.pages == pages + 1 && connect.source.takeover.warmup == ACLWarmupFailed && !silencePlaying && !connect.source.ending,
+          @"link lost during the takeover: silence stopped, headphones asked for again once");
+    [connect end];
+}
+
 static id NoWiFi(id self, SEL command) { return nil; }
 
 int main(int argc, char **argv) {
@@ -769,6 +833,7 @@ int main(int argc, char **argv) {
             else CodecFallsBackToAnotherRate();
             return failures ? 1 : 0;
         }
+        TakenOverByDefault();
         LoggedConnect();
         WithoutIndicators();
         LastEvents();

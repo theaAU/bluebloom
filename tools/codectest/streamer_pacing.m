@@ -25,7 +25,7 @@
 // at 44.1 kHz streaming 251-byte packets under the same holes; SBC switching between 1021 and 363 bytes while streaming (in
 // place, then by a replacement encoder) with the RTP sequence and timestamp continuous and the adaptive bitrate lockout kept;
 // a slow-recovery backoff cut to the normal maximum; and the write block buckets of MediaStreamer blockStats. The experiment
-// switches: short-packets turning that cap on and off (A2DPEffectiveMTU), inherit-acl-priority off by default, both stored,
+// switches: short-packets turning that cap on and off (A2DPEffectiveMTU), inherit-acl-priority, both on by default, stored,
 // announced and reset; and the silent warmup of the latter on a fake Core Audio: never on the headphones' call device, the
 // silence still playing when the takeover goes on, every failure reported once, and the IO proc removed exactly once. Slow recovery is
 // off for everything but the coexistence scenarios whatever the host's Wi-Fi band or experiment defaults (SetSlowRecovery).
@@ -2454,8 +2454,8 @@ static int TestExperimentSwitches(void) {
     [defaults removeObjectForKey:BBExperimentShortPacketsKey];
     [defaults removeObjectForKey:BBExperimentInheritACLPriorityKey];
     [BBExperiments resetAll];
-    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && experiments.activeCount == 0,
-           @"defaults: inherit-acl-priority off, short-packets on, nothing listed as changed (%@)", experiments.summary);
+    EXPECT(experiments.inheritACLPriority && experiments.shortPackets && experiments.activeCount == 0 && [experiments.summary isEqualToString:@"none"],
+           @"defaults: inherit-acl-priority and short-packets on, nothing listed as changed (%@)", experiments.summary);
 
     NSMutableArray<NSString *> *changes = [NSMutableArray array];
     id observer = [NSNotificationCenter.defaultCenter addObserverForName:BBExperimentsDidChangeNotification object:nil queue:nil
@@ -2484,18 +2484,19 @@ static int TestExperimentSwitches(void) {
            @"short-packets announced once per change, not when set to what it was (%lu)", (unsigned long)changes.count);
 
     [changes removeAllObjects];
-    experiments.inheritACLPriority = YES;
-    EXPECT(experiments.inheritACLPriority && [defaults boolForKey:BBExperimentInheritACLPriorityKey], @"inherit-acl-priority turned on and stored");
+    experiments.inheritACLPriority = NO;
+    EXPECT(!experiments.inheritACLPriority && !BBExperiments.new.inheritACLPriority && [defaults objectForKey:BBExperimentInheritACLPriorityKey],
+           @"inherit-acl-priority turned off and stored, and a stored off wins over the default at the next start");
     experiments.shortPackets = NO;
     EXPECT([defaults objectForKey:BBExperimentShortPacketsKey] && ![defaults boolForKey:BBExperimentShortPacketsKey], @"short-packets turned off and stored");
-    EXPECT([experiments.summary isEqualToString:@"inherit-acl-priority, short-packets off"] && experiments.activeCount == 2, @"summary lists both (%@)", experiments.summary);
+    EXPECT([experiments.summary isEqualToString:@"inherit-acl-priority off, short-packets off"] && experiments.activeCount == 2, @"summary lists both (%@)", experiments.summary);
     // As the app's toggles and `defaults` do it: written to the defaults, not through the setters
-    [defaults setBool:NO forKey:BBExperimentInheritACLPriorityKey];
-    EXPECT(SpinUntil(1, ^BOOL { return !experiments.inheritACLPriority; }), @"a change written to the defaults is picked up");
-    experiments.inheritACLPriority = YES;
+    [defaults setBool:YES forKey:BBExperimentInheritACLPriorityKey];
+    EXPECT(SpinUntil(1, ^BOOL { return experiments.inheritACLPriority; }), @"a change written to the defaults is picked up");
+    experiments.inheritACLPriority = NO;
     [changes removeAllObjects];
     [BBExperiments resetAll];
-    EXPECT(!experiments.inheritACLPriority && experiments.shortPackets && ![defaults objectForKey:BBExperimentInheritACLPriorityKey] &&
+    EXPECT(experiments.inheritACLPriority && experiments.shortPackets && ![defaults objectForKey:BBExperimentInheritACLPriorityKey] &&
            ![defaults objectForKey:BBExperimentShortPacketsKey], @"resetAll puts both back to their defaults");
     EXPECT(changes.count == 2 && [changes containsObject:BBExperimentInheritACLPriorityKey] && [changes containsObject:BBExperimentShortPacketsKey],
            @"resetAll announces both (%lu)", (unsigned long)changes.count);

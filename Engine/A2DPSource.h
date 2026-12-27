@@ -48,7 +48,7 @@ typedef NS_ENUM(NSInteger, SourceTakeoverMethod) {
 
 typedef struct {
     SourceTakeoverMethod method;
-    ACLWarmupState warmup;  // The inherit-acl-priority experiment (NativeWarmup); only in place
+    ACLWarmupState warmup;  // Raises the link's priority (NativeWarmup); only in place
     double warmupMs;        // What the warmup added before the forced disconnect; 0 when there was none
 } SourceTakeover;
 

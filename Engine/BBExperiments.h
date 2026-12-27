@@ -1,8 +1,8 @@
-// Experiment switches for investigating dropouts. None has been shown to prevent dropouts, and every switch is off by default
-// except shortPackets, which is shipped behavior that can be turned off here for a comparison. The values live in
-// NSUserDefaults under the keys below. The app and the
-// command-line tool each keep their own: the app's (domain app.bluebloom) are set in its hidden Settings › Advanced ›
-// Experiments section, the tool's (app.bluebloom.cli) with its flags, and `defaults write <domain> <key>` reaches either.
+// Experiment switches for investigating dropouts. Every switch is off by default except shortPackets and inheritACLPriority,
+// which are shipped behavior that can be turned off here for a comparison. The values live in NSUserDefaults under the keys
+// below. The app and the command-line tool each keep their own: the app's (domain app.bluebloom) are set in its hidden
+// Settings › Advanced › Experiments section, the tool's (app.bluebloom.cli) with its flags, and `defaults write <domain> <key>`
+// reaches either.
 
 #import <Foundation/Foundation.h>
 
@@ -35,7 +35,7 @@ extern NSString *const BBExperimentChangedKey;
 // While connecting
 // Before taking the link over from macOS, play silence through macOS's own A2DP output and force the disconnect while it is
 // still playing: bluetoothd raises the link's priority in the controller when its stream starts and only lowers it after a
-// regular suspend, so the link would be handed over still raised (NativeWarmup, GitHub issue #18). Off by default; a change
+// regular suspend, so the link is handed over still raised (NativeWarmup, GitHub issue #18). On by default; a change
 // reconnects the headphones, since the priority lives as long as the link
 @property (nonatomic) BOOL inheritACLPriority;
 

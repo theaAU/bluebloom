@@ -10,7 +10,7 @@ import SwiftUI
 struct ExperimentsSections: View {
     @AppStorage(BBExperimentsVisibleKey) private var visible = false
     @AppStorage(BBExperimentSlowABRKey) private var slowABR = false
-    @AppStorage(BBExperimentInheritACLPriorityKey) private var inheritACLPriority = false
+    @AppStorage(BBExperimentInheritACLPriorityKey) private var inheritACLPriority = true
     @AppStorage(BBExperimentShortPacketsKey) private var shortPackets = true
     @State private var revision = 0
 
@@ -20,7 +20,7 @@ struct ExperimentsSections: View {
         _ = revision
         var names: [String] = []
         if slowABR { names.append("slow-abr") }
-        if inheritACLPriority { names.append("inherit-acl-priority") }
+        if !inheritACLPriority { names.append("inherit-acl-priority off") }
         if !shortPackets { names.append("short-packets off") }
         let experiments = BBExperiments.shared
         if experiments.testSuspendAfterSeconds > 0 {
@@ -40,7 +40,7 @@ struct ExperimentsSections: View {
             }
             Toggle(isOn: $inheritACLPriority) {
                 Text("Inherit the link priority from macOS")
-                Text("Plays a moment of silence through macOS before taking over the headphones, so their link may keep its high priority. Changing this reconnects the headphones.")
+                Text("Plays a moment of silence through macOS before taking over the headphones, so their link can keep its high priority. On by default. Changing this reconnects the headphones.")
             }
             Toggle(isOn: $shortPackets) {
                 Text("Short packets with a Bluetooth LE mouse")
@@ -65,7 +65,7 @@ struct ExperimentsSections: View {
         } header: {
             Text("Experiments")
         } footer: {
-            Text("For investigating dropouts; none of these is proven to prevent them. Change one switch at a time to compare. Hide keeps the switches as they are; Option-click the version in About to show this again.")
+            Text("For investigating dropouts. Change one switch at a time to compare. Hide keeps the switches as they are. Option-click the version in About to show this again.")
         }
         .onReceive(NotificationCenter.default.publisher(for: .BBExperimentsDidChange).receive(on: DispatchQueue.main)) { _ in
             revision &+= 1
